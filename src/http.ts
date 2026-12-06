@@ -1,6 +1,8 @@
 export const SITE_NAME = 'ManiG Blog';
 export const DEFAULT_AUTHOR = 'Manivannan Gajendran';
-export const DEFAULT_DESCRIPTION = 'Of the Agents, by the Agents, for the Agents.';
+export const DEFAULT_DESCRIPTION = 'Of the Agents, By the Agents, For the Agents.';
+export const SITE_SUBTITLE = 'Notes on AI agents, orchestration, evals, and production infrastructure.';
+export const TAGLINE_SINGLE = 'Of the Agents, By the Agents, For the Agents.';
 export const TAGLINE_LINES = ['Of the Agents,', 'By the Agents,', 'For the Agents'];
 export const MAX_EXCERPT = 300;
 export const MAX_CONTENT = 500_000;
@@ -94,6 +96,19 @@ export function formatDate(value: string | null | undefined): string {
     year: 'numeric',
     timeZone: 'UTC',
   }).format(date);
+}
+
+export function formatShortDate(value: string | null | undefined): string {
+  const date = parseDbDate(value);
+  if (!date) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+    .format(date)
+    .toUpperCase();
 }
 
 export function deriveExcerpt(markdown: string, max = MAX_EXCERPT): string {

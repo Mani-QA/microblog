@@ -395,22 +395,78 @@ describe('machine API', () => {
 });
 
 describe('tags', () => {
-  it('links tags on list rows, filters by any tag, and lists tags', async () => {
+  it('normalizes tags on write, redirects legacy tag URLs with 301, and lists canonical tags', async () => {
     const created = await api('/api/posts', {
       method: 'POST',
       headers: { Authorization: `Bearer ${TOKEN}` },
-      body: JSON.stringify({ title: 'Tagged Post', slug: 'tagged-post', content_md: 'Tagged body.', tags: ['agents', 'mcp tools'] }),
+      body: JSON.stringify({
+        title: 'Tagged Post',
+        slug: 'tagged-post',
+        content_md: '## First Section\n\nTagged body.\n\n## Second Section\n\n```ts\nconst x = 1;\n```',
+        tags: ['AI Agents', '#ai-agents', 'mcp tools', 'Multi-Agent'],
+      }),
     });
     expect(created.status).toBe(201);
+    const createdJson = await created.json() as { tags: string };
+    expect(createdJson.tags).toBe('ai-agents, mcp-tools, multi-agent-systems');
+
     const home = await (await api('/')).text();
-    expect(home).toContain('Of the Agents,<br>By the Agents,<br>For the Agents');
-    expect(home).toContain('href="/tags/mcp%20tools">#mcp tools</a>');
-    const second = await (await api('/tags/mcp%20tools')).text();
-    expect(second).toContain('Tagged Post');
+    expect(home).toContain('Of the Agents, By the Agents, For the Agents.');
+    expect(home).toContain('href="/tags/mcp-tools">mcp-tools</a>');
+    expect(home).toContain('RECENT DISPATCHES');
+    expect(home).toContain('TOP TOPICS');
+    expect(home).toContain('CATEGORIES');
+    expect(home).not.toContain('/adminauthor');
+    expect(home.split('<footer')[1]).not.toContain('Admin');
+
+    const legacyRedirect = await api('/tags/AI%20Agents');
+    expect(legacyRedirect.status).toBe(301);
+    expect(legacyRedirect.headers.get('location')).toBe(`${BASE}/tags/ai-agents`);
+
+    const aliasRedirect = await api('/tags/multi-agent');
+    expect(aliasRedirect.status).toBe(301);
+    expect(aliasRedirect.headers.get('location')).toBe(`${BASE}/tags/multi-agent-systems`);
+
+    const second = await api('/tags/mcp-tools');
+    expect(second.status).toBe(200);
+    const secondHtml = await second.text();
+    expect(secondHtml).toContain('Tagged Post');
+    expect(secondHtml).toContain('Related tags');
+    expect(secondHtml).toContain('tag-pill is-active');
+
     const index = await api('/tags');
     expect(index.status).toBe(200);
     const indexHtml = await index.text();
-    expect(indexHtml).toContain('href="/tags/agents">#agents</a>');
+    expect(indexHtml).toContain('Topics &amp; Tags');
+    expect(indexHtml).toContain('href="/tags/ai-agents"');
+    expect(indexHtml).not.toContain('/adminauthor');
+
+    const article = await api('/blog/tagged-post');
+    expect(article.status).toBe(200);
+    const articleHtml = await article.text();
+    expect(articleHtml).toContain('id="first-section"');
+    expect(articleHtml).toContain('id="second-section"');
+    expect(articleHtml).toContain('ON THIS PAGE');
+    expect(articleHtml).toContain('On this page');
+    expect(articleHtml).toContain('article-rail-left');
+    expect(articleHtml).toContain('reading-progress-pct');
+    expect(articleHtml).toContain('code-copy-btn');
+    expect(articleHtml).toContain('Reply on Mastodon');
+    expect(articleHtml).not.toContain('/adminauthor');
+
+    // Posts with fewer than 2 headings hide the TOC rail and mobile TOC accordion.
+    const shortArticle = await api('/blog/legacy-post');
+    expect(shortArticle.status).toBe(200);
+    const shortHtml = await shortArticle.text();
+    expect(shortHtml).not.toContain('ON THIS PAGE');
+    expect(shortHtml).not.toContain('On this page');
+
+    const searchIndex = await api('/search-index.json');
+    expect(searchIndex.status).toBe(200);
+    const searchJson = await searchIndex.json() as { posts: { slug: string }[] };
+    expect(searchJson.posts.some((p) => p.slug === 'tagged-post')).toBe(true);
+    expect(searchJson.posts.some((p) => p.slug === 'secret-draft')).toBe(false);
+
     const sitemap = await (await api('/sitemap.xml')).text();
     expect(sitemap).not.toContain('/tags');
   });
@@ -429,8 +485,13 @@ describe('tags', () => {
     const res = await api('/trending');
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('<a href="/tags">Tags</a>\n<a href="/trending">Trending</a>\n<a href="/rss.xml">RSS</a>');
+    expect(html).toContain('href="/tags">Tags</a>');
+    expect(html).toContain('href="/trending" aria-current="page">Trending</a>');
     expect(html).toContain('Hot Post');
     expect(html).not.toContain('Quiet Post');
+
+    const trendingRedirect = await api('/tags/Trending');
+    expect(trendingRedirect.status).toBe(301);
+    expect(trendingRedirect.headers.get('location')).toBe(`${BASE}/trending`);
   });
 });

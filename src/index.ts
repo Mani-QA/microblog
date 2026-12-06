@@ -7,16 +7,31 @@ import { robotsTxt, rssXml, sitemapXml } from './feeds';
 import { HttpError, jsonError, siteUrl } from './http';
 import { serveMedia, storeFile, storeImage, decodeBase64Image } from './media';
 import {
+  countPublicPosts,
   createPost,
   deletePost,
+  getAdjacentPosts,
+  getCategoryCounts,
   getPostBySlug,
+  getRelatedPosts,
+  getRelatedTagsForTag,
+  getTagCounts,
   isDraft,
   listPosts,
   listPublicForFeed,
+  listSearchIndex,
   serializePost,
   updatePost,
 } from './posts';
-import { renderFilter, renderHome, renderNotFound, renderPost, renderTagIndex } from './render';
+import {
+  renderFilter,
+  renderHome,
+  renderNotFound,
+  renderPost,
+  renderTagIndex,
+  renderTagPage,
+} from './render';
+import { normalizeTagSlug, normalizeTagsString } from './tags';
 
 interface CsvPost {
   slug?: string;
@@ -129,6 +144,7 @@ app.post('/api/posts/import', async (c) => {
       for (const post of parsed.data.slice(i, i + chunkSize)) {
         if (!post.slug?.trim() || !post.title?.trim() || !post.content) continue;
         const image = post.image_url?.trim() || null;
+        const normalizedTags = normalizeTagsString(post.tags);
         statements.push(c.env.DB.prepare(`
           INSERT INTO posts (
             slug, title, content, tags, category, image_url, cover_image_url,
@@ -149,7 +165,7 @@ app.post('/api/posts/import', async (c) => {
           post.slug.trim(),
           post.title.trim(),
           post.content,
-          post.tags || null,
+          normalizedTags,
           post.category || null,
           image,
           image,
@@ -264,19 +280,7 @@ app.get('/api/categories', async (c) => {
 app.get('/api/tags', async (c) => {
   const access = await readAccess(c);
   if (access instanceof Response) return access;
-  const where = access === 'privileged' ? '' : ' AND draft = 0';
-  const posts = await c.env.DB.prepare(`
-    SELECT tags FROM posts WHERE tags IS NOT NULL AND tags != ''${where}
-  `).all<{ tags: string }>();
-  const counts = new Map<string, number>();
-  for (const post of posts.results) {
-    for (const tag of post.tags.split(',').map((item) => item.trim()).filter(Boolean)) {
-      counts.set(tag, (counts.get(tag) || 0) + 1);
-    }
-  }
-  const tags = [...counts.entries()]
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count);
+  const tags = await getTagCounts(c.env, access === 'privileged');
   return c.json({ tags });
 });
 
@@ -384,17 +388,32 @@ function redirectToBlog(url: string, slug: string): Response {
 app.get('/posts/:slug', (c) => redirectToBlog(c.req.url, c.req.param('slug')));
 app.get('/post/:slug', (c) => redirectToBlog(c.req.url, c.req.param('slug')));
 
+app.get('/search-index.json', async (c) => {
+  const posts = await listSearchIndex(c.env);
+  return c.json({ posts }, 200, {
+    'Cache-Control': 'public, max-age=60',
+  });
+});
+
 app.get('/', async (c) => {
   const page = positiveInt(c.req.query('page'), 1, 100000);
   const limit = 20;
-  const { posts, total } = await listPosts(c.env, { page, limit, includeDrafts: false });
-  return renderHome(c.env, posts, page, Math.max(1, Math.ceil(total / limit)));
+  const [{ posts, total }, topTags, categories] = await Promise.all([
+    listPosts(c.env, { page, limit, includeDrafts: false }),
+    getTagCounts(c.env, false),
+    getCategoryCounts(c.env, 8),
+  ]);
+  return renderHome(c.env, posts, page, Math.max(1, Math.ceil(total / limit)), topTags, total, categories);
 });
 
 app.get('/blog/:slug', async (c) => {
   const post = await getPostBySlug(c.env, c.req.param('slug'));
   if (!post || isDraft(post)) return renderNotFound(c.env);
-  return renderPost(c.env, post);
+  const [adjacent, related] = await Promise.all([
+    getAdjacentPosts(c.env, post),
+    getRelatedPosts(c.env, post, 3),
+  ]);
+  return renderPost(c.env, post, adjacent, related);
 });
 
 app.get('/category/:name', async (c) => {
@@ -402,41 +421,44 @@ app.get('/category/:name', async (c) => {
   const page = positiveInt(c.req.query('page'), 1, 100000);
   const limit = 20;
   const { posts, total } = await listPosts(c.env, { page, limit, category: name, includeDrafts: false });
-  return renderFilter(c.env, 'Category', name, posts, page, Math.max(1, Math.ceil(total / limit)));
+  return renderFilter(c.env, 'Category', name, posts, page, Math.max(1, Math.ceil(total / limit)), total);
 });
 
-app.get('/tags', async (c) => renderTagIndex(c.env, await publicTagCounts(c.env)));
-
-async function publicTagCounts(env: Env): Promise<{ tag: string; count: number }[]> {
-  const rows = await env.DB.prepare(
-    "SELECT tags FROM posts WHERE tags IS NOT NULL AND tags != '' AND draft = 0",
-  ).all<{ tags: string }>();
-  const counts = new Map<string, number>();
-  for (const row of rows.results) {
-    for (const tag of row.tags.split(',').map((item) => item.trim()).filter(Boolean)) {
-      counts.set(tag, (counts.get(tag) || 0) + 1);
-    }
-  }
-  return [...counts.entries()]
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-}
+app.get('/tags', async (c) => {
+  const [tags, totalPosts] = await Promise.all([
+    getTagCounts(c.env, false),
+    countPublicPosts(c.env),
+  ]);
+  return renderTagIndex(c.env, tags, totalPosts);
+});
 
 // Posts the author marks as popular carry the `trending` tag; they are listed at /trending.
 app.get('/trending', async (c) => {
   const page = positiveInt(c.req.query('page'), 1, 100000);
   const limit = 20;
   const { posts, total } = await listPosts(c.env, { page, limit, tag: 'trending', includeDrafts: false });
-  return renderFilter(c.env, 'Trending', 'trending', posts, page, Math.max(1, Math.ceil(total / limit)));
+  return renderFilter(c.env, 'Trending', 'trending', posts, page, Math.max(1, Math.ceil(total / limit)), total);
 });
 
 app.get('/tags/:name', async (c) => {
-  const name = c.req.param('name');
-  if (name.toLowerCase() === 'trending') return c.redirect('/trending', 301);
+  const rawName = c.req.param('name');
+  const canonical = normalizeTagSlug(rawName);
+  if (!canonical) return renderNotFound(c.env);
+  if (canonical === 'trending') {
+    return c.redirect(new URL('/trending', c.req.url).toString(), 301);
+  }
+  if (rawName !== canonical) {
+    const target = new URL(c.req.url);
+    target.pathname = `/tags/${encodeURIComponent(canonical)}`;
+    return c.redirect(target.toString(), 301);
+  }
   const page = positiveInt(c.req.query('page'), 1, 100000);
   const limit = 20;
-  const { posts, total } = await listPosts(c.env, { page, limit, tag: name, includeDrafts: false });
-  return renderFilter(c.env, 'Tag', name, posts, page, Math.max(1, Math.ceil(total / limit)));
+  const [{ posts, total }, relatedTags] = await Promise.all([
+    listPosts(c.env, { page, limit, tag: canonical, includeDrafts: false }),
+    getRelatedTagsForTag(c.env, canonical),
+  ]);
+  return renderTagPage(c.env, canonical, posts, page, Math.max(1, Math.ceil(total / limit)), total, relatedTags);
 });
 
 async function adminShell(c: { req: { url: string }; env: Env }): Promise<Response> {

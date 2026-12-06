@@ -4,11 +4,14 @@ import {
   MAX_CONTENT,
   MAX_EXCERPT,
   deriveExcerpt,
+  formatShortDate,
   isUniqueViolation,
   isValidSlug,
+  readingMinutes,
   slugify,
 } from './http';
 import { decodeBase64Image, deleteStoredImage, fetchRemoteImage, storeFile, storeImage } from './media';
+import { TAG_ALIASES, normalizeTagList, normalizeTagSlug, tagDescription, tagDisplayLabel } from './tags';
 
 export interface PostRow {
   id: number;
@@ -99,11 +102,20 @@ function parseTags(value: unknown): string | null | undefined {
   } else {
     throw new HttpError('tags must be an array of strings or a comma-separated string', 400, { field: 'tags' });
   }
-  const tags = [...new Set(parts.map((tag) => tag.trim()).filter(Boolean))];
-  if (tags.length > 20) throw new HttpError('A post can have at most 20 tags', 400, { field: 'tags' });
-  if (tags.some((tag) => tag.length > 40)) {
-    throw new HttpError('Each tag must be 40 characters or fewer', 400, { field: 'tags' });
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const part of parts) {
+    const raw = part.trim();
+    if (!raw) continue;
+    if (raw.length > 40) {
+      throw new HttpError('Each tag must be 40 characters or fewer', 400, { field: 'tags' });
+    }
+    const slug = normalizeTagSlug(raw);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    tags.push(slug);
   }
+  if (tags.length > 20) throw new HttpError('A post can have at most 20 tags', 400, { field: 'tags' });
   return tags.length ? tags.join(', ') : null;
 }
 
@@ -232,8 +244,20 @@ export async function listPosts(env: Env, query: ListQuery): Promise<{ posts: Po
     params.push(query.category);
   }
   if (query.tag) {
-    conditions.push("(',' || REPLACE(REPLACE(COALESCE(tags, ''), ', ', ','), ' ,', ',') || ',') LIKE ('%,' || ? || ',%')");
-    params.push(query.tag);
+    const canonical = normalizeTagSlug(query.tag);
+    if (!canonical) {
+      return { posts: [], total: 0 };
+    }
+    const candidates = [
+      canonical,
+      ...Object.entries(TAG_ALIASES)
+        .filter(([, target]) => target === canonical)
+        .map(([alias]) => alias),
+    ];
+    const normalizedSql = "(',' || LOWER(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(tags, ''), ', ', ','), ' ,', ','), '#', ''), ' ', '-')) || ',')";
+    const likes = candidates.map(() => `${normalizedSql} LIKE ('%,' || ? || ',%')`);
+    conditions.push(`(${likes.join(' OR ')})`);
+    params.push(...candidates);
   }
   const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
   const count = await env.DB.prepare(`SELECT COUNT(*) AS total FROM posts${where}`)
@@ -253,6 +277,137 @@ export async function listPublicForFeed(env: Env, limit?: number): Promise<PostR
   const statement = env.DB.prepare(sql);
   const result = limit ? await statement.bind(limit).all<PostRow>() : await statement.all<PostRow>();
   return result.results;
+}
+
+export interface TagCount {
+  tag: string;
+  slug: string;
+  label: string;
+  count: number;
+  description: string;
+}
+
+export async function getTagCounts(env: Env, includeDrafts = false): Promise<TagCount[]> {
+  const where = includeDrafts ? '' : ' AND draft = 0';
+  const rows = await env.DB.prepare(
+    `SELECT tags FROM posts WHERE tags IS NOT NULL AND tags != ''${where}`,
+  ).all<{ tags: string }>();
+  const counts = new Map<string, number>();
+  for (const row of rows.results) {
+    for (const slug of normalizeTagList(row.tags)) {
+      counts.set(slug, (counts.get(slug) || 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([slug, count]) => ({
+      tag: slug,
+      slug,
+      label: tagDisplayLabel(slug),
+      count,
+      description: tagDescription(slug),
+    }))
+    .sort((a, b) => b.count - a.count || a.slug.localeCompare(b.slug));
+}
+
+export interface CategoryCount {
+  category: string;
+  count: number;
+}
+
+export async function getCategoryCounts(env: Env, limit = 8): Promise<CategoryCount[]> {
+  const rows = await env.DB.prepare(
+    "SELECT category, COUNT(*) AS count FROM posts WHERE draft = 0 AND category IS NOT NULL AND category != '' GROUP BY category ORDER BY count DESC, category ASC LIMIT ?",
+  )
+    .bind(limit)
+    .all<CategoryCount>();
+  return rows.results;
+}
+
+export async function countPublicPosts(env: Env): Promise<number> {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS total FROM posts WHERE draft = 0').first<{ total: number }>();
+  return row?.total || 0;
+}
+
+export async function getRelatedTagsForTag(
+  env: Env,
+  canonicalSlug: string,
+  limit = 10,
+): Promise<{ slug: string; label: string; count: number }[]> {
+  const rows = await env.DB.prepare(
+    "SELECT tags FROM posts WHERE draft = 0 AND tags IS NOT NULL AND tags != ''",
+  ).all<{ tags: string }>();
+  const counts = new Map<string, number>();
+  for (const row of rows.results) {
+    const postTags = normalizeTagList(row.tags);
+    if (!postTags.includes(canonicalSlug)) continue;
+    for (const other of postTags) {
+      if (other === canonicalSlug) continue;
+      counts.set(other, (counts.get(other) || 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([slug, count]) => ({ slug, label: tagDisplayLabel(slug), count }))
+    .sort((a, b) => b.count - a.count || a.slug.localeCompare(b.slug))
+    .slice(0, limit);
+}
+
+export async function getAdjacentPosts(
+  env: Env,
+  post: PostRow,
+): Promise<{ prev: Pick<PostRow, 'slug' | 'title'> | null; next: Pick<PostRow, 'slug' | 'title'> | null }> {
+  const rows = await env.DB.prepare(
+    'SELECT slug, title FROM posts WHERE draft = 0 ORDER BY datetime(COALESCE(published_at, created_at)) DESC, id DESC',
+  ).all<Pick<PostRow, 'slug' | 'title'>>();
+  const index = rows.results.findIndex((item) => item.slug === post.slug);
+  if (index === -1) return { prev: null, next: null };
+  // List is newest-first: index + 1 is older (Previous Post), index - 1 is newer (Next Post).
+  return {
+    prev: rows.results[index + 1] ?? null,
+    next: rows.results[index - 1] ?? null,
+  };
+}
+
+export async function getRelatedPosts(env: Env, post: PostRow, limit = 3): Promise<PostRow[]> {
+  const currentTags = new Set(normalizeTagList(post.tags));
+  const candidates = await env.DB.prepare(
+    'SELECT * FROM posts WHERE draft = 0 AND slug != ? ORDER BY datetime(COALESCE(published_at, created_at)) DESC, id DESC',
+  )
+    .bind(post.slug)
+    .all<PostRow>();
+
+  const scored = candidates.results.map((candidate) => {
+    const shared = normalizeTagList(candidate.tags).filter((tag) => currentTags.has(tag)).length;
+    return { candidate, shared };
+  });
+
+  scored.sort((a, b) => b.shared - a.shared);
+  return scored.slice(0, limit).map((entry) => entry.candidate);
+}
+
+export interface SearchIndexItem {
+  slug: string;
+  title: string;
+  tags: string[];
+  tagLabels: string[];
+  date: string;
+  minutes: number;
+}
+
+export async function listSearchIndex(env: Env): Promise<SearchIndexItem[]> {
+  const rows = await env.DB.prepare(
+    'SELECT slug, title, tags, published_at, created_at, content FROM posts WHERE draft = 0 ORDER BY datetime(COALESCE(published_at, created_at)) DESC, id DESC',
+  ).all<Pick<PostRow, 'slug' | 'title' | 'tags' | 'published_at' | 'created_at' | 'content'>>();
+  return rows.results.map((row) => {
+    const tags = normalizeTagList(row.tags);
+    return {
+      slug: row.slug,
+      title: row.title,
+      tags,
+      tagLabels: tags.map((tag) => tagDisplayLabel(tag)),
+      date: formatShortDate(row.published_at || row.created_at),
+      minutes: readingMinutes(row.content),
+    };
+  });
 }
 
 async function insertPost(env: Env, row: {
