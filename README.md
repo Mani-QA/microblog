@@ -15,7 +15,7 @@ Personal engineering blog for Manivannan Gajendran, built with an **"Editorial T
 - **Tag Directory (`/tags`) & Single Tag Pages (`/tags/:slug`):**
   - Instant live client-side tag filtering (`Filter tags...`), `CORE TOPICS` summary cards for the top 6 topics, and `[Popular | A-Z]` sort toggle for all normalized tags.
   - Single tag pages display canonical topic titles, article counts, co-occurring `Related tags`, and `PostRow` items with the active tag highlighted.
-- **Individual Article Page (`/blog/:slug`):**
+- **Individual Article Page (`/:slug`):** Posts live at the site root. Old `/blog/<slug>`, `/posts/<slug>` and `/post/<slug>` URLs 301 to `/<slug>`.
   - Scroll-linked top reading progress bar, asymmetric two-column desktop layout (`680px` reading measure + `220px` sticky `ON THIS PAGE` TOC rail with `IntersectionObserver` active section highlighting), and mobile collapsible `<details>` TOC accordion.
   - Fenced code blocks with language headers and one-click `Copy` buttons, responsive table wrappers, closing Mastodon discussion callout, `Copy link` actions, `← Previous Post` / `Next Post →` links, and `RELATED WRITING` cards matched by shared tags.
 - **Client-Side Search (`Cmd+K` / `Ctrl+K`):** Lightweight modal fetching `/search-index.json` to filter published articles by title or tag with keyboard navigation.
@@ -29,7 +29,7 @@ Personal engineering blog for Manivannan Gajendran, built with an **"Editorial T
 1. **Browse Writing (`/`):** Use the topic filter strip (`All` or top topics) below the masthead to jump to a subject, or scroll through the featured lead article and archive list.
 2. **Explore Topics (`/tags`):** Type in `Filter tags...` to narrow down topics in real time, click a `CORE TOPICS` card, or toggle `[Popular | A-Z]` in the `ALL TAGS` section.
 3. **Quick Search (`Cmd+K` / `Ctrl+K`):** Press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux)—or click the search button in the header—to search articles by title or tag, then use `ArrowUp`/`ArrowDown` and `Enter` to navigate.
-4. **Read Articles (`/blog/:slug`):** On desktop (`>= 1024px`), use the sticky right-hand `ON THIS PAGE` rail to jump between sections or copy the article link; on mobile, expand `On this page` beneath the tag pills. Click `Copy` on any code block header to copy its contents.
+4. **Read Articles (`/:slug`):** On desktop (`>= 1024px`), use the sticky right-hand `ON THIS PAGE` rail to jump between sections or copy the article link; on mobile, expand `On this page` beneath the tag pills. Click `Copy` on any code block header to copy its contents.
 5. **Switch Theme:** Click the Sun/Moon icon in the top-right header to toggle between Dark and Light modes; your preference is saved in `localStorage`.
 
 ### Local Development & Deployment
@@ -60,7 +60,7 @@ npm run deploy
   - Migrations: `migrations/0001_post_seo_fields.sql` (SEO/draft columns + backfill) and `migrations/0002_normalize_tags.sql` (canonical tag slug normalization & synonym merging).
 - **Data Flow:**
   1. Static assets (`/assets/*`, `/og-default.png`, `/favicon.svg`) are served directly by Cloudflare Static Assets.
-  2. Public routes (`/`, `/tags`, `/tags/:slug`, `/trending`, `/category/:name`, `/blog/:slug`, `/search-index.json`) query D1 via `src/posts.ts`, normalize/map tags via `src/tags.ts`, compile Markdown via `src/markdown.ts`, and return CSP-hardened SSR HTML from `src/render.ts`.
+  2. Public routes (`/`, `/tags`, `/tags/:slug`, `/trending`, `/category/:name`, `/:slug`, `/search-index.json`) query D1 via `src/posts.ts`, normalize/map tags via `src/tags.ts`, compile Markdown via `src/markdown.ts`, and return CSP-hardened SSR HTML from `src/render.ts`.
   3. Media uploads via `/api/posts` or `/api/media` validate magic bytes and store objects under `covers/<uuid>.<ext>` in R2 (`MEDIA`), served immutably from `/media/*`.
   4. `/adminauthor` serves `client/dist/index.html` via `env.ASSETS` and communicates with `/api/*` using the `admin_session` cookie.
 

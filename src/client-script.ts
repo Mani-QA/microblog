@@ -61,7 +61,7 @@ export const PAGE_SCRIPT = `(function(){
     selectedIdx = 0;
     resultsEl.innerHTML = top.map(function(item, i) {
       var tagsStr = item.tags.slice(0, 3).map(function(t) { return '#' + t; }).join(' ');
-      return '<a class="search-result-item' + (i === 0 ? ' is-selected' : '') + '" href="/blog/' + encodeURIComponent(item.slug) + '">' +
+      return '<a class="search-result-item' + (i === 0 ? ' is-selected' : '') + '" href="/' + encodeURIComponent(item.slug) + '">' +
         '<span class="search-result-title">' + escapeText(item.title) + '</span>' +
         '<span class="search-result-meta">' + escapeText(item.date + ' • ' + item.minutes + ' MIN READ' + (tagsStr ? ' • ' + tagsStr : '')) + '</span>' +
         '</a>';

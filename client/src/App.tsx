@@ -156,7 +156,7 @@ function PostCard({ post }: { post: Post }) {
           </Link>
         )}
         <h2>
-          <Link to={`/blog/${post.slug}`}>{post.title}</Link>
+          <Link to={`/${post.slug}`}>{post.title}</Link>
         </h2>
         <p className="excerpt">{getExcerpt(post.content)}</p>
         <footer className="post-meta">
@@ -458,6 +458,7 @@ function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/blog/:slug" element={<PostPage />} />
+        <Route path="/:slug" element={<PostPage />} />
         <Route path="/posts/:slug" element={<PostPage />} />
         <Route path="/category/:name" element={<CategoryPage />} />
         <Route path="/tags/:name" element={<TagsPage />} />
