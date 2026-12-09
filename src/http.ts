@@ -59,6 +59,45 @@ export function isValidSlug(slug: string): boolean {
   return slug.length > 0 && slug.length <= 80 && SLUG_RE.test(slug);
 }
 
+/**
+ * Top-level path segments the Worker, its static assets, or old post prefixes use.
+ * A post slug at the site root (/<slug>) must never equal one of these, or the
+ * post would be hidden behind that route. Slugs cannot contain dots, so names
+ * like "rss.xml" are already impossible; their stems are reserved anyway.
+ */
+export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  'admin',
+  'adminauthor',
+  'api',
+  'assets',
+  'blog',
+  'category',
+  'favicon',
+  'feed',
+  'index',
+  'media',
+  'og-default',
+  'post',
+  'posts',
+  'robots',
+  'rss',
+  'search-index',
+  'sitemap',
+  'tag',
+  'tags',
+  'trending',
+  'vite',
+]);
+
+export function isReservedSlug(slug: string): boolean {
+  return RESERVED_SLUGS.has(slug);
+}
+
+/** Site-relative path of a public post: /<slug>. */
+export function postPath(slug: string): string {
+  return '/' + encodeURIComponent(slug);
+}
+
 export function slugify(title: string): string {
   return title
     .normalize('NFKD')

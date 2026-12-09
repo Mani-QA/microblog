@@ -9,6 +9,7 @@ import {
   escapeHtml,
   formatShortDate,
   oneLine,
+  postPath,
   readingMinutes,
   siteUrl,
   toIso,
@@ -274,7 +275,7 @@ function renderFeaturedLead(env: Env, post: PostRow): string {
   const dateLabel = formatShortDate(when);
   const minutes = readingMinutes(post.content);
   const cover = pageImageSrc(base, coverSource(post));
-  const postHref = `/blog/${encodeURIComponent(post.slug)}`;
+  const postHref = postPath(post.slug);
   const media = cover
     ? `<a class="lead-media" href="${postHref}" tabindex="-1" aria-hidden="true"><img src="${escapeHtml(cover)}" alt="" width="720" height="450" decoding="async" fetchpriority="high"></a>`
     : '';
@@ -297,7 +298,7 @@ function renderPostRow(env: Env, post: PostRow, activeTagSlug?: string): string 
   const dateLabel = formatShortDate(when);
   const minutes = readingMinutes(post.content);
   const cover = pageImageSrc(base, coverSource(post));
-  const postHref = `/blog/${encodeURIComponent(post.slug)}`;
+  const postHref = postPath(post.slug);
   const thumb = cover
     ? `<a class="post-row-thumb" href="${postHref}" tabindex="-1" aria-hidden="true"><img src="${escapeHtml(cover)}" alt="" width="360" height="224" loading="lazy" decoding="async"></a>`
     : '';
@@ -331,7 +332,7 @@ function renderBriefItem(post: PostRow, index: number): string {
   const iso = toIso(when) || '';
   const dateLabel = formatShortDate(when);
   const minutes = readingMinutes(post.content);
-  const postHref = `/blog/${encodeURIComponent(post.slug)}`;
+  const postHref = postPath(post.slug);
   const num = String(index + 1).padStart(2, '0');
   return `<article class="brief-item">
 <div class="brief-num" aria-hidden="true">${num}</div>
@@ -755,7 +756,7 @@ export function renderPost(
 ): Response {
   if (isDraft(post)) return renderNotFound(env);
   const base = siteUrl(env);
-  const canonical = `${base}/blog/${post.slug}`;
+  const canonical = `${base}${postPath(post.slug)}`;
   const description = oneLine(publicExcerpt(post)) || DEFAULT_DESCRIPTION;
   const image = postImage(env, post);
   const when = post.published_at || post.created_at;
@@ -838,12 +839,12 @@ ${renderTocList(headings, 'toc-link')}
       ? `<nav class="post-nav" aria-label="Article navigation">
 ${
   adjacent.prev
-    ? `<a class="post-nav-card" href="/blog/${encodeURIComponent(adjacent.prev.slug)}"><span class="post-nav-dir">&larr; Previous Post</span><span class="post-nav-title">${escapeHtml(adjacent.prev.title)}</span></a>`
+    ? `<a class="post-nav-card" href="${postPath(adjacent.prev.slug)}"><span class="post-nav-dir">&larr; Previous Post</span><span class="post-nav-title">${escapeHtml(adjacent.prev.title)}</span></a>`
     : '<div></div>'
 }
 ${
   adjacent.next
-    ? `<a class="post-nav-card is-next" href="/blog/${encodeURIComponent(adjacent.next.slug)}"><span class="post-nav-dir">Next Post &rarr;</span><span class="post-nav-title">${escapeHtml(adjacent.next.title)}</span></a>`
+    ? `<a class="post-nav-card is-next" href="${postPath(adjacent.next.slug)}"><span class="post-nav-dir">Next Post &rarr;</span><span class="post-nav-title">${escapeHtml(adjacent.next.title)}</span></a>`
     : '<div></div>'
 }
 </nav>`
@@ -856,7 +857,7 @@ ${
 ${related
   .map((item) => {
     const itemWhen = item.published_at || item.created_at;
-    return `<a class="related-card" href="/blog/${encodeURIComponent(item.slug)}">
+    return `<a class="related-card" href="${postPath(item.slug)}">
 <h3 class="related-card-title">${escapeHtml(item.title)}</h3>
 <p class="meta-kicker">${escapeHtml(formatShortDate(itemWhen))} &bull; ${readingMinutes(item.content)} MIN READ</p>
 </a>`;

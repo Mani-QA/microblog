@@ -1,4 +1,4 @@
-import { DEFAULT_AUTHOR, DEFAULT_DESCRIPTION, SITE_NAME, escapeXml, siteUrl, toIso } from './http';
+import { DEFAULT_AUTHOR, DEFAULT_DESCRIPTION, SITE_NAME, escapeXml, postPath, siteUrl, toIso } from './http';
 import { publicExcerpt, type PostRow } from './posts';
 
 function lastModified(post: PostRow): string | null {
@@ -16,7 +16,7 @@ export function sitemapXml(env: Env, posts: PostRow[]): string {
   const home = latest ? `<lastmod>${escapeXml(latest)}</lastmod>` : '';
   const urls = posts.map((post) => {
     const modified = lastModified(post);
-    return `<url><loc>${escapeXml(`${base}/blog/${post.slug}`)}</loc>${modified ? `<lastmod>${escapeXml(modified)}</lastmod>` : ''}</url>`;
+    return `<url><loc>${escapeXml(`${base}${postPath(post.slug)}`)}</loc>${modified ? `<lastmod>${escapeXml(modified)}</lastmod>` : ''}</url>`;
   }).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -40,7 +40,7 @@ Sitemap: ${base}/sitemap.xml
 export function rssXml(env: Env, posts: PostRow[]): string {
   const base = siteUrl(env);
   const items = posts.map((post) => {
-    const link = `${base}/blog/${post.slug}`;
+    const link = `${base}${postPath(post.slug)}`;
     const when = toIso(post.published_at) || toIso(post.created_at);
     const pubDate = when ? new Date(when).toUTCString() : '';
     const description = escapeXml(publicExcerpt(post));

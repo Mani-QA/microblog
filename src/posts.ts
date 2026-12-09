@@ -6,7 +6,9 @@ import {
   deriveExcerpt,
   formatShortDate,
   isUniqueViolation,
+  isReservedSlug,
   isValidSlug,
+  postPath,
   readingMinutes,
   slugify,
 } from './http';
@@ -139,6 +141,24 @@ function parsePublishedAt(value: unknown): string | null | undefined {
   return date.toISOString();
 }
 
+// Posts are served at the site root (/<slug>), so a slug equal to a top-level
+// route (tags, trending, api, ...) would be unreachable. Explicit reserved slugs
+// are rejected; slugs derived from a title get a "-post" suffix instead.
+function reservedSlugError(slug: string): HttpError {
+  return new HttpError(
+    `slug "${slug}" is reserved for a site route. Choose a different slug.`,
+    400,
+    { field: 'slug', slug },
+  );
+}
+
+function avoidReservedDerived(slug: string): string {
+  if (!isReservedSlug(slug)) return slug;
+  let candidate = `${slug}-post`;
+  for (let n = 2; isReservedSlug(candidate) && n < 100; n++) candidate = `${slug}-post-${n}`;
+  return candidate;
+}
+
 function parseSlug(value: unknown, title: string | undefined, required: boolean): string | undefined {
   if (value === undefined || value === null || value === '') {
     if (!required) return undefined;
@@ -146,13 +166,14 @@ function parseSlug(value: unknown, title: string | undefined, required: boolean)
     if (!isValidSlug(derived)) {
       throw new HttpError('Could not derive a slug from the title. Pass slug explicitly.', 400, { field: 'slug' });
     }
-    return derived;
+    return avoidReservedDerived(derived);
   }
   if (typeof value !== 'string') throw new HttpError('slug must be a string', 400, { field: 'slug' });
   const slug = value.trim().toLowerCase();
   if (!isValidSlug(slug)) {
     throw new HttpError('slug must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ and be at most 80 characters', 400, { field: 'slug' });
   }
+  if (isReservedSlug(slug)) throw reservedSlugError(slug);
   return slug;
 }
 
@@ -575,7 +596,7 @@ export function serializePost(post: PostRow, base: string) {
   return {
     id: post.id,
     slug: post.slug,
-    url: `${base}/blog/${post.slug}`,
+    url: `${base}${postPath(post.slug)}`,
     draft: isDraft(post),
     cover_image_url: coverUrl,
     title: post.title,

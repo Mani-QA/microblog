@@ -4,7 +4,7 @@ import { streamText } from 'hono/streaming';
 import Papa from 'papaparse';
 import { login, logout, readAccess, requireWriter, verify } from './auth';
 import { robotsTxt, rssXml, sitemapXml } from './feeds';
-import { HttpError, jsonError, siteUrl } from './http';
+import { HttpError, isReservedSlug, jsonError, postPath, siteUrl } from './http';
 import { serveMedia, storeFile, storeImage, decodeBase64Image } from './media';
 import {
   countPublicPosts,
@@ -139,6 +139,15 @@ app.post('/api/posts/import', async (c) => {
 
     let processed = 0;
     const chunkSize = 50;
+    const reservedRows = parsed.data
+      .map((post) => (post.slug || '').trim().toLowerCase())
+      .filter((slug) => isReservedSlug(slug));
+    if (reservedRows.length > 0) {
+      return c.json({
+        error: 'CSV contains slugs reserved for site routes: ' + [...new Set(reservedRows)].join(', '),
+        field: 'slug',
+      }, 400);
+    }
     for (let i = 0; i < parsed.data.length; i += chunkSize) {
       const statements: D1PreparedStatement[] = [];
       for (const post of parsed.data.slice(i, i + chunkSize)) {
@@ -381,12 +390,24 @@ app.get('/rss.xml', async (c) => {
 
 app.get('/media/*', (c) => serveMedia(c.env, decodeURIComponent(c.req.path.slice('/media/'.length))));
 
-function redirectToBlog(url: string, slug: string): Response {
-  return Response.redirect(new URL(`/blog/${encodeURIComponent(slug)}`, url).toString(), 301);
+// Old post prefixes (/blog, /posts, /post) permanently redirect to the canonical
+// root URL /<slug>. The query string is kept so tracking parameters survive.
+function redirectToPost(url: string, slug: string): Response {
+  const incoming = new URL(url);
+  const target = new URL(postPath(slug), incoming);
+  target.search = incoming.search;
+  return Response.redirect(target.toString(), 301);
 }
 
-app.get('/posts/:slug', (c) => redirectToBlog(c.req.url, c.req.param('slug')));
-app.get('/post/:slug', (c) => redirectToBlog(c.req.url, c.req.param('slug')));
+app.get('/posts/:slug', (c) => redirectToPost(c.req.url, c.req.param('slug')));
+app.get('/post/:slug', (c) => redirectToPost(c.req.url, c.req.param('slug')));
+app.get('/blog/:slug', (c) => redirectToPost(c.req.url, c.req.param('slug')));
+app.get('/blog', (c) => {
+  const incoming = new URL(c.req.url);
+  const target = new URL('/', incoming);
+  target.search = incoming.search;
+  return c.redirect(target.toString(), 301);
+});
 
 app.get('/search-index.json', async (c) => {
   const posts = await listSearchIndex(c.env);
@@ -404,16 +425,6 @@ app.get('/', async (c) => {
     getCategoryCounts(c.env, 8),
   ]);
   return renderHome(c.env, posts, page, Math.max(1, Math.ceil(total / limit)), topTags, total, categories);
-});
-
-app.get('/blog/:slug', async (c) => {
-  const post = await getPostBySlug(c.env, c.req.param('slug'));
-  if (!post || isDraft(post)) return renderNotFound(c.env);
-  const [adjacent, related] = await Promise.all([
-    getAdjacentPosts(c.env, post),
-    getRelatedPosts(c.env, post, 3),
-  ]);
-  return renderPost(c.env, post, adjacent, related);
 });
 
 app.get('/category/:name', async (c) => {
@@ -469,6 +480,21 @@ async function adminShell(c: { req: { url: string }; env: Env }): Promise<Respon
 
 app.get('/adminauthor', (c) => adminShell(c));
 app.get('/adminauthor/*', (c) => adminShell(c));
+
+// Canonical public post URL: /<slug>. Registered after every other top-level
+// route and before the static-asset fallback, so real routes and asset files win.
+// The pattern only matches valid slug shapes (lowercase letters, digits, hyphens),
+// so paths with dots such as /index.html fall through to the asset handler.
+// Unknown and draft slugs get the real 404 page, never the admin SPA shell.
+app.get('/:slug{[a-z0-9]+(?:-[a-z0-9]+)*}', async (c) => {
+  const post = await getPostBySlug(c.env, c.req.param('slug'));
+  if (!post || isDraft(post)) return renderNotFound(c.env);
+  const [adjacent, related] = await Promise.all([
+    getAdjacentPosts(c.env, post),
+    getRelatedPosts(c.env, post, 3),
+  ]);
+  return renderPost(c.env, post, adjacent, related);
+});
 
 app.all('*', async (c) => {
   if (c.req.path.startsWith('/api/')) return c.json({ error: 'Not found' }, 404);

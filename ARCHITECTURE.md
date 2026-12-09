@@ -12,8 +12,9 @@ Workers static asset router
         ▼
 Worker (run_worker_first for everything else)
   ├─ GET /                         HTML list of published posts
-  ├─ GET /blog/:slug               HTML article, or 404
-  ├─ GET /posts/:slug, /post/:slug 301 → /blog/:slug
+  ├─ GET /blog/:slug, /posts/:slug, /post/:slug 301 → /:slug
+  ├─ GET /blog                   301 → /
+  ├─ GET /:slug                  HTML article (canonical, after all other routes), or 404
   ├─ GET /sitemap.xml /robots.txt /rss.xml
   ├─ GET /media/:key               R2 object
   ├─ /api/*                        JSON, cookie or bearer auth
@@ -31,7 +32,7 @@ Public HTML is a string template in `src/render.ts`. It does not hydrate React. 
 
 A tiny inline script in the head sets `data-theme` from `localStorage` or `prefers-color-scheme` before the stylesheet is applied, so the theme does not flash. The toggle writes the same key. System fonts are used on public pages. Images declare width and height; list thumbnails and markdown images are lazy. The cover is eager because it is the largest element on the post page.
 
-Drafts (`draft = 1`) are excluded from HTML lists, the sitemap, RSS, and unauthenticated API reads. `/blog/<draft-slug>` returns 404. A valid bearer token or admin session can still read and edit them.
+Drafts (`draft = 1`) are excluded from HTML lists, the sitemap, RSS, and unauthenticated API reads. `/<draft-slug>` returns 404. A valid bearer token or admin session can still read and edit them.
 
 Unknown public URLs return 404 HTML. Hashed files under `/assets/` and the default social image are static assets.
 

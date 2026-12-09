@@ -523,7 +523,7 @@ function PostsList({
           {posts.map((post) => (
             <tr key={post.id}>
               <td>
-                <a href={`/posts/${post.slug}`} target="_blank" rel="noopener noreferrer">
+                <a href={`/${post.slug}`} target="_blank" rel="noopener noreferrer">
                   {post.title}
                 </a>
               </td>

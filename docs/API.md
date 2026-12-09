@@ -24,7 +24,7 @@ Do not put the token in the browser, in git, or in `wrangler.toml`. Set it with 
 | --- | --- | --- |
 | `title` | yes | 1–200 characters |
 | `content_md` | yes | Markdown body, stored in `content`. Also accepts legacy `content`. Max 500,000 characters. If both are sent, `content_md` wins. |
-| `slug` | no | Derived from `title` when omitted. Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$`, max 80 characters. |
+| `slug` | no | Derived from `title` when omitted. Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$`, max 80 characters. Posts are served at the site root (`/<slug>`), so slugs that match a top-level route are reserved (`admin`, `adminauthor`, `api`, `assets`, `blog`, `category`, `media`, `post`, `posts`, `tag`, `tags`, `trending`, and similar). An explicit reserved slug returns **400**; a slug derived from a title gets a `-post` suffix instead. CSV import rejects reserved slugs with **400**. |
 | `excerpt` | recommended | Meta description. Max 300 characters. If omitted, the page derives one from the markdown. |
 | `tags` | no | Array of strings or a comma-separated string. Max 20 tags, 40 characters each. |
 | `category` | no | Max 80 characters. |
@@ -50,7 +50,7 @@ Send only one of `cover_image` (multipart file), `cover_image_base64`, or `cover
 {
   "id": 12,
   "slug": "my-post",
-  "url": "https://blog.manig.dev/blog/my-post",
+  "url": "https://blog.manig.dev/my-post",
   "draft": false,
   "cover_image_url": "https://blog.manig.dev/media/covers/<uuid>.png",
   "title": "My post",
@@ -69,7 +69,7 @@ Send only one of `cover_image` (multipart file), `cover_image_base64`, or `cover
 
 `cover_image_url` is an absolute URL, or `null` when the post has no cover. Hosted covers are also written to `image_url` so the existing admin form can show them.
 
-`draft: true` posts are omitted from the home page, `/sitemap.xml`, `/rss.xml`, and unauthenticated `GET /api/posts`. `GET /blog/<draft-slug>` is **404**.
+`draft: true` posts are omitted from the home page, `/sitemap.xml`, `/rss.xml`, and unauthenticated `GET /api/posts`. `GET /<draft-slug>` is **404**.
 
 ### Example
 
@@ -161,8 +161,9 @@ curl -sS -X PATCH https://blog.manig.dev/api/posts/notes-on-d1 \
 | URL | Behavior |
 | --- | --- |
 | `/` | Server-rendered list of published posts |
-| `/blog/<slug>` | Server-rendered post. Unknown or draft slugs are **404**. |
-| `/posts/<slug>` and `/post/<slug>` | **301** to `/blog/<slug>` |
+| `/<slug>` | Server-rendered post (canonical). Unknown or draft slugs are **404**. |
+| `/blog/<slug>`, `/posts/<slug>` and `/post/<slug>` | **301** to `/<slug>` (query string kept) |
+| `/blog` | **301** to `/` |
 | `/sitemap.xml` | Home plus every published post, with `lastmod` |
 | `/robots.txt` | Allow `/`, disallow `/admin` and `/api`, `Sitemap` line |
 | `/rss.xml` | RSS 2.0 for published posts, absolute links |

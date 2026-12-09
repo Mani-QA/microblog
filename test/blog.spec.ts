@@ -88,17 +88,17 @@ describe('public HTML', () => {
     });
     expect(created.status).toBe(201);
 
-    const response = await api('/blog/hello-seo');
+    const response = await api('/hello-seo');
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/html');
     const html = await response.text();
     expect(html).toContain('<title>Hello SEO · ManiG Blog</title>');
     expect(html).toContain('name="description" content="A short excerpt for search."');
-    expect(html).toContain('rel="canonical" href="https://blog.manig.dev/blog/hello-seo"');
+    expect(html).toContain('rel="canonical" href="https://blog.manig.dev/hello-seo"');
     expect(html).toContain('property="og:title" content="Hello SEO · ManiG Blog"');
     expect(html).toContain('property="og:description" content="A short excerpt for search."');
     expect(html).toContain('property="og:image" content="https://blog.manig.dev/og-default.png"');
-    expect(html).toContain('property="og:url" content="https://blog.manig.dev/blog/hello-seo"');
+    expect(html).toContain('property="og:url" content="https://blog.manig.dev/hello-seo"');
     expect(html).toContain('property="og:type" content="article"');
     expect(html).toContain('property="article:published_time"');
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
@@ -138,17 +138,17 @@ describe('public HTML', () => {
     expect(home.status).toBe(200);
     const html = await home.text();
     expect(html).toContain('<title>ManiG Blog</title>');
-    expect(html).toContain('href="/blog/hello-seo"');
+    expect(html).toContain('href="/hello-seo"');
     expect(html).toContain('Hello SEO');
-    expect(html).toContain('href="/blog/legacy-post"');
+    expect(html).toContain('href="/legacy-post"');
     expect(html).not.toContain('Secret Draft Title');
     expect(html).not.toContain('Microblog');
 
-    const draftPage = await api('/blog/secret-draft');
+    const draftPage = await api('/secret-draft');
     expect(draftPage.status).toBe(404);
     expect(await draftPage.text()).toContain('Not found');
 
-    const missing = await api('/blog/does-not-exist');
+    const missing = await api('/does-not-exist');
     expect(missing.status).toBe(404);
 
     const list = await api('/api/posts') as Response;
@@ -170,11 +170,11 @@ describe('public HTML', () => {
   it('redirects the old post routes', async () => {
     const plural = await api('/posts/hello-seo');
     expect(plural.status).toBe(301);
-    expect(plural.headers.get('location')).toBe(`${BASE}/blog/hello-seo`);
+    expect(plural.headers.get('location')).toBe(`${BASE}/hello-seo`);
 
     const singular = await api('/post/hello-seo');
     expect(singular.status).toBe(301);
-    expect(singular.headers.get('location')).toBe(`${BASE}/blog/hello-seo`);
+    expect(singular.headers.get('location')).toBe(`${BASE}/hello-seo`);
   });
 });
 
@@ -185,7 +185,7 @@ describe('feeds', () => {
     expect(sitemap.headers.get('content-type')).toContain('application/xml');
     const sitemapBody = await sitemap.text();
     expect(sitemapBody).toContain('<loc>https://blog.manig.dev/</loc>');
-    expect(sitemapBody).toContain('<loc>https://blog.manig.dev/blog/hello-seo</loc>');
+    expect(sitemapBody).toContain('<loc>https://blog.manig.dev/hello-seo</loc>');
     expect(sitemapBody).toContain('<lastmod>');
     expect(sitemapBody).not.toContain('secret-draft');
 
@@ -203,7 +203,7 @@ describe('feeds', () => {
     expect(rss.headers.get('content-type')).toContain('application/rss+xml');
     const rssBody = await rss.text();
     expect(rssBody).toContain('<rss version="2.0">');
-    expect(rssBody).toContain('<link>https://blog.manig.dev/blog/hello-seo</link>');
+    expect(rssBody).toContain('<link>https://blog.manig.dev/hello-seo</link>');
     expect(rssBody).not.toContain('secret-draft');
   });
 });
@@ -243,7 +243,7 @@ describe('machine API', () => {
     };
     expect(body.id).toBeGreaterThan(0);
     expect(body.slug).toBe('token-created');
-    expect(body.url).toBe(`${BASE}/blog/token-created`);
+    expect(body.url).toBe(`${BASE}/token-created`);
     expect(body.draft).toBe(false);
     expect(body.cover_image_url).toBeNull();
     expect(body.content).toBe('Created by the bot.');
@@ -271,7 +271,7 @@ describe('machine API', () => {
     expect(created.status).toBe(201);
     const body = await created.json() as { cover_image_url: string; url: string };
     expect(body.cover_image_url).toMatch(/^https:\/\/blog\.manig\.dev\/media\/covers\/[0-9a-f-]+\.png$/);
-    expect(body.url).toBe(`${BASE}/blog/with-cover`);
+    expect(body.url).toBe(`${BASE}/with-cover`);
 
     const mediaPath = new URL(body.cover_image_url).pathname;
     const media = await api(mediaPath);
@@ -281,7 +281,7 @@ describe('machine API', () => {
     const bytes = new Uint8Array(await media.arrayBuffer());
     expect(Array.from(bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-    const page = await api('/blog/with-cover');
+    const page = await api('/with-cover');
     const html = await page.text();
     expect(html).toContain(`property="og:image" content="${body.cover_image_url}"`);
     expect(html).toContain(`src="${new URL(body.cover_image_url).pathname}"`);
@@ -341,8 +341,8 @@ describe('machine API', () => {
     expect(patched.status).toBe(200);
     const patchedBody = await patched.json() as { draft: boolean; url: string };
     expect(patchedBody.draft).toBe(true);
-    expect(patchedBody.url).toBe(`${BASE}/blog/token-created`);
-    expect((await api('/blog/token-created')).status).toBe(404);
+    expect(patchedBody.url).toBe(`${BASE}/token-created`);
+    expect((await api('/token-created')).status).toBe(404);
 
     const login = await api('/api/admin/login', {
       method: 'POST',
@@ -388,7 +388,7 @@ describe('machine API', () => {
     expect(result.success).toBe(true);
     expect(result.stats.processed).toBe(1);
 
-    const page = await api('/blog/imported-note');
+    const page = await api('/imported-note');
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('Imported body text');
   });
@@ -441,7 +441,7 @@ describe('tags', () => {
     expect(indexHtml).toContain('href="/tags/ai-agents"');
     expect(indexHtml).not.toContain('/adminauthor');
 
-    const article = await api('/blog/tagged-post');
+    const article = await api('/tagged-post');
     expect(article.status).toBe(200);
     const articleHtml = await article.text();
     expect(articleHtml).toContain('id="first-section"');
@@ -455,7 +455,7 @@ describe('tags', () => {
     expect(articleHtml).not.toContain('/adminauthor');
 
     // Posts with fewer than 2 headings hide the TOC rail and mobile TOC accordion.
-    const shortArticle = await api('/blog/legacy-post');
+    const shortArticle = await api('/legacy-post');
     expect(shortArticle.status).toBe(200);
     const shortHtml = await shortArticle.text();
     expect(shortHtml).not.toContain('ON THIS PAGE');
@@ -493,5 +493,94 @@ describe('tags', () => {
     const trendingRedirect = await api('/tags/Trending');
     expect(trendingRedirect.status).toBe(301);
     expect(trendingRedirect.headers.get('location')).toBe(`${BASE}/trending`);
+  });
+});
+
+describe('root post URLs', () => {
+  it('serves a published post at /<slug> with root canonical, og:url and JSON-LD', async () => {
+    const response = await api('/hello-seo');
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('rel="canonical" href="https://blog.manig.dev/hello-seo"');
+    expect(html).toContain('property="og:url" content="https://blog.manig.dev/hello-seo"');
+    expect(html).toContain('"@id":"https://blog.manig.dev/hello-seo"');
+    expect(html).not.toContain('blog.manig.dev/blog/');
+    expect(html).not.toContain('href="/blog/');
+  });
+
+  it('301s /blog, /posts and /post prefixes to /<slug> and keeps the query string', async () => {
+    for (const prefix of ['/blog', '/posts', '/post']) {
+      const res = await api(prefix + '/hello-seo?utm_source=x&a=1');
+      expect(res.status).toBe(301);
+      expect(res.headers.get('location')).toBe(BASE + '/hello-seo?utm_source=x&a=1');
+    }
+    const bare = await api('/blog');
+    expect(bare.status).toBe(301);
+    expect(bare.headers.get('location')).toBe(BASE + '/');
+    const bareSlash = await api('/blog/');
+    expect(bareSlash.status).toBe(301);
+  });
+
+  it('lists root post URLs in RSS link/guid and sitemap loc', async () => {
+    const rss = await (await api('/rss.xml')).text();
+    expect(rss).toContain('<link>https://blog.manig.dev/hello-seo</link>');
+    expect(rss).toContain('<guid isPermaLink="true">https://blog.manig.dev/hello-seo</guid>');
+    expect(rss).not.toContain('/blog/');
+    const sitemap = await (await api('/sitemap.xml')).text();
+    expect(sitemap).toContain('<loc>https://blog.manig.dev/hello-seo</loc>');
+    expect(sitemap).not.toContain('/blog/');
+  });
+
+  it('returns a real 404 for unknown and draft slugs, and keeps site routes working', async () => {
+    for (const path of ['/does-not-exist', '/secret-draft']) {
+      const res = await api(path);
+      expect(res.status).toBe(404);
+      const html = await res.text();
+      expect(html).toContain('Not found');
+      expect(html).not.toContain('id="root"');
+    }
+    for (const path of ['/', '/tags', '/tags/notes', '/trending', '/rss.xml', '/sitemap.xml', '/robots.txt', '/search-index.json', '/api/health']) {
+      expect((await api(path)).status).toBe(200);
+    }
+    const admin = await api('/adminauthor');
+    expect(admin.status).toBe(200);
+    expect(admin.headers.get('content-type')).toContain('text/html');
+    expect(await admin.text()).toContain('id="root"');
+  });
+
+  it('rejects reserved slugs on create and update, and suffixes derived ones', async () => {
+    const auth = { Authorization: 'Bearer ' + TOKEN };
+    for (const slug of ['tags', 'trending', 'api', 'adminauthor', 'blog']) {
+      const created = await api('/api/posts', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ title: 'Reserved', slug, content_md: 'x' }),
+      });
+      expect(created.status).toBe(400);
+      const err = await created.json() as { error: string; field: string };
+      expect(err.field).toBe('slug');
+      expect(err.error).toContain('reserved');
+    }
+
+    const derived = await api('/api/posts', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ title: 'Trending', content_md: 'Derived slug.', draft: true }),
+    });
+    expect(derived.status).toBe(201);
+    expect((await derived.json() as { slug: string }).slug).toBe('trending-post');
+
+    const patched = await api('/api/posts/hello-seo', {
+      method: 'PATCH',
+      headers: auth,
+      body: JSON.stringify({ slug: 'tags' }),
+    });
+    expect(patched.status).toBe(400);
+
+    const csv = 'slug,title,content\ntags,Tags,Body\n';
+    const form = new FormData();
+    form.set('file', new File([csv], 'posts.csv', { type: 'text/csv' }));
+    const imported = await api('/api/posts/import', { method: 'POST', headers: auth, body: form });
+    expect(imported.status).toBe(400);
   });
 });
