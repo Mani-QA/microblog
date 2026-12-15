@@ -759,6 +759,21 @@ describe('admin site config, themes, mcp, and stop-slop ratings', () => {
     const homeWithRating = await (await api('/')).text();
     expect(homeWithRating).toContain('8.7/10');
 
+    // Evaluate draft directly via /api/admin/slop/evaluate
+    const evalDraft = await api('/api/admin/slop/evaluate', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        title: "In Today's Fast-Paced Landscape",
+        content: "In today's fast-paced world, let's dive in! It's not just important, it's transformative. Let that sink in.",
+        mode: 'heuristic',
+      }),
+    });
+    expect(evalDraft.status).toBe(200);
+    const evalJson = await evalDraft.json() as { breakdown: { rating: number; total_50: number; needs_revision: boolean } };
+    expect(evalJson.breakdown.rating).toBeLessThan(7.0);
+    expect(evalJson.breakdown.needs_revision).toBe(true);
+
     // Batch rate remaining unrated posts
     const batch = await api('/api/admin/posts/rate-all', {
       method: 'POST',

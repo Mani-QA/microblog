@@ -111,7 +111,8 @@ Send only one of `cover_image` (multipart file), `cover_image_base64`, or `cover
   - Default (`{}` or `{ "mode": "ai" }`): Calls Cloudflare Workers AI (`env.AI`, primary `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, fallback `@cf/zai-org/glm-4.7-flash`) with deterministic rubric fallback.
   - Heuristic (`{ "mode": "heuristic" }`): Scores locally using the rubric without an LLM call.
   - Manual (`{ "mode": "manual", "slop_rating": 8.5, "notes": "..." }` or `{ "rating": 8.5 }`): Saves a validated 1–10 manual override.
-- `POST /api/admin/posts/rate-all` — Batch-rate unrated (or all when `{ "force": true }`) posts (`limit`, default `15`; `mode`: `"ai"` or `"heuristic"`).
+- `POST /api/admin/slop/evaluate` — Stateless draft evaluator accepting `{ "title": "...", "content": "..." }` (or `content_md`) and optional `mode: "ai" | "heuristic"`, returning `{ "breakdown": StopSlopBreakdown }` without mutating D1.
+- `POST /api/admin/posts/rate-all` — Batch-rate unrated posts, only non-AI posts (`{ "onlyNonAi": true }`), or all posts (`{ "force": true }`), supporting `limit` (default `15`, max `50`), `offset`, and `mode`: `"ai"` or `"heuristic"`.
 
 ## Upload media only
 

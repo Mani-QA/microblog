@@ -259,21 +259,47 @@ app.post('/api/posts/:slug/rate', async (c) => {
   }
 });
 
+app.post('/api/admin/slop/evaluate', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const { fields } = await readBody(c);
+    const title = typeof fields.title === 'string' ? fields.title.trim().slice(0, 300) : '';
+    const rawContent = fields.content_md !== undefined ? fields.content_md : fields.content;
+    const content = typeof rawContent === 'string' ? rawContent : '';
+    if (!title && !content.trim()) {
+      return c.json({ error: 'title or content is required' }, 400);
+    }
+    const mode = fields.mode === 'heuristic' ? 'heuristic' : 'ai';
+    const breakdown =
+      mode === 'heuristic'
+        ? scoreWithStopSlopHeuristic(title || 'Untitled', content)
+        : await ratePostWithAI(c.env, title || 'Untitled', content);
+    return c.json({ breakdown });
+  } catch (error) {
+    return jsonError(error);
+  }
+});
+
 app.post('/api/admin/posts/rate-all', async (c) => {
   const denied = await requireWriter(c);
   if (denied) return denied;
   try {
     let limit = 15;
     let force = false;
+    let onlyNonAi = false;
+    let offset = 0;
     let mode: 'ai' | 'heuristic' = 'ai';
     const type = c.req.header('content-type') || '';
     if (type.includes('application/json')) {
       const { fields } = await readBody(c);
       if (fields.limit !== undefined) limit = Number(fields.limit) || 15;
       if (fields.force !== undefined) force = Boolean(fields.force);
+      if (fields.onlyNonAi !== undefined) onlyNonAi = Boolean(fields.onlyNonAi);
+      if (fields.offset !== undefined) offset = Math.max(0, Number(fields.offset) || 0);
       if (fields.mode === 'heuristic') mode = 'heuristic';
     }
-    const result = await rateUnratedPostsBatch(c.env, { limit, force, mode });
+    const result = await rateUnratedPostsBatch(c.env, { limit, force, onlyNonAi, offset, mode });
     return c.json(result);
   } catch (error) {
     return jsonError(error);

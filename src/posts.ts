@@ -635,18 +635,24 @@ export async function setPostRating(
 
 export async function rateUnratedPostsBatch(
   env: Env,
-  options: { limit?: number; force?: boolean; mode?: 'ai' | 'heuristic' } = {},
+  options: { limit?: number; force?: boolean; onlyNonAi?: boolean; offset?: number; mode?: 'ai' | 'heuristic' } = {},
 ): Promise<{
   rated: number;
   remaining: number;
   items: { slug: string; rating: number; source: string }[];
 }> {
   const limit = Math.max(1, Math.min(50, options.limit ?? 15));
-  const where = options.force ? '' : 'WHERE slop_rating IS NULL ';
+  const offset = Math.max(0, options.offset ?? 0);
+  let where = '';
+  if (options.onlyNonAi) {
+    where = `WHERE slop_rating IS NULL OR COALESCE(slop_breakdown, '') NOT LIKE '%"source":"ai"%' `;
+  } else if (!options.force) {
+    where = 'WHERE slop_rating IS NULL ';
+  }
   const rows = await env.DB.prepare(
-    `SELECT slug, title, content FROM posts ${where}ORDER BY id DESC LIMIT ?`,
+    `SELECT slug, title, content FROM posts ${where}ORDER BY id DESC LIMIT ? OFFSET ?`,
   )
-    .bind(limit)
+    .bind(limit, options.onlyNonAi || !options.force ? 0 : offset)
     .all<Pick<PostRow, 'slug' | 'title' | 'content'>>();
 
   const items: { slug: string; rating: number; source: string }[] = [];
@@ -670,9 +676,10 @@ export async function rateUnratedPostsBatch(
     items.push(...ratedChunk);
   }
 
-  const remainingRow = await env.DB.prepare(
-    'SELECT COUNT(*) AS remaining FROM posts WHERE slop_rating IS NULL',
-  ).first<{ remaining: number }>();
+  const remainingSql = options.onlyNonAi
+    ? `SELECT COUNT(*) AS remaining FROM posts WHERE slop_rating IS NULL OR COALESCE(slop_breakdown, '') NOT LIKE '%"source":"ai"%'`
+    : 'SELECT COUNT(*) AS remaining FROM posts WHERE slop_rating IS NULL';
+  const remainingRow = await env.DB.prepare(remainingSql).first<{ remaining: number }>();
 
   return {
     rated: items.length,
