@@ -462,7 +462,10 @@ function App() {
         <Route path="/posts/:slug" element={<PostPage />} />
         <Route path="/category/:name" element={<CategoryPage />} />
         <Route path="/tags/:name" element={<TagsPage />} />
+        <Route path="/admin" element={<AdminPage />} />
+        <Route path="/admin/*" element={<AdminPage />} />
         <Route path="/adminauthor" element={<AdminPage />} />
+        <Route path="/adminauthor/*" element={<AdminPage />} />
       </Routes>
     </div>
   );

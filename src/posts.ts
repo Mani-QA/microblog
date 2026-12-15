@@ -13,6 +13,7 @@ import {
   slugify,
 } from './http';
 import { decodeBase64Image, deleteStoredImage, fetchRemoteImage, storeFile, storeImage } from './media';
+import { parseBreakdownJson, parseManualRating, ratePostWithAI, scoreWithStopSlopHeuristic } from './slop';
 import { TAG_ALIASES, normalizeTagList, normalizeTagSlug, tagDescription, tagDisplayLabel } from './tags';
 
 export interface PostRow {
@@ -31,6 +32,8 @@ export interface PostRow {
   author: string | null;
   draft: number;
   published_at: string | null;
+  slop_rating: number | null;
+  slop_breakdown: string | null;
 }
 
 export interface PostWriteResult {
@@ -444,14 +447,17 @@ async function insertPost(env: Env, row: {
   author: string;
   draft: number;
   publishedAt: string | null;
+  slopRating: number | null;
+  slopBreakdown: string | null;
 }): Promise<PostRow> {
   try {
     await env.DB.prepare(`
       INSERT INTO posts (
         slug, title, content, tags, category, image_url,
         excerpt, cover_image_url, cover_alt, author, draft, published_at,
+        slop_rating, slop_breakdown,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     `).bind(
       row.slug,
       row.title,
@@ -465,6 +471,8 @@ async function insertPost(env: Env, row: {
       row.author,
       row.draft,
       row.publishedAt,
+      row.slopRating,
+      row.slopBreakdown,
     ).run();
   } catch (error) {
     if (isUniqueViolation(error)) {
@@ -492,6 +500,14 @@ export async function createPost(env: Env, fields: Record<string, unknown>, file
   const existing = await getPostBySlug(env, slug);
   if (existing) throw new HttpError('A post with this slug already exists', 409, { slug });
 
+  let slopRating: number | null = null;
+  let slopBreakdown: string | null = null;
+  if (fields.slop_rating !== undefined && fields.slop_rating !== null && fields.slop_rating !== '') {
+    const parsed = parseManualRating(fields.slop_rating, fields.slop_breakdown);
+    slopRating = parsed.rating;
+    slopBreakdown = parsed.breakdown;
+  }
+
   const hosted = await resolveCover(env, coverRequestFrom(fields, file), null);
   const legacyImage = optionalString(fields.image_url, 'image_url', 2000);
   const cover = hosted === undefined ? (legacyImage ?? null) : hosted;
@@ -512,6 +528,8 @@ export async function createPost(env: Env, fields: Record<string, unknown>, file
     author: author ?? DEFAULT_AUTHOR,
     draft: draft ? 1 : 0,
     publishedAt,
+    slopRating,
+    slopBreakdown,
   });
 }
 
@@ -535,6 +553,16 @@ export async function updatePost(env: Env, slug: string, fields: Record<string, 
   if (fields.author !== undefined) set('author', optionalString(fields.author, 'author', 120) || DEFAULT_AUTHOR);
   if (fields.cover_alt !== undefined) set('cover_alt', optionalString(fields.cover_alt, 'cover_alt', MAX_EXCERPT) ?? null);
   if (fields.tags !== undefined) set('tags', parseTags(fields.tags) ?? null);
+  if (fields.slop_rating !== undefined) {
+    if (fields.slop_rating === null || fields.slop_rating === '') {
+      set('slop_rating', null);
+      set('slop_breakdown', null);
+    } else {
+      const parsed = parseManualRating(fields.slop_rating, fields.slop_breakdown);
+      set('slop_rating', parsed.rating);
+      set('slop_breakdown', parsed.breakdown);
+    }
+  }
 
   const draft = parseDraft(fields.draft);
   if (draft !== undefined) set('draft', draft ? 1 : 0);
@@ -587,6 +615,72 @@ export async function deletePost(env: Env, slug: string): Promise<void> {
   await deleteStoredImage(env, existing.cover_image_url);
 }
 
+export async function setPostRating(
+  env: Env,
+  slug: string,
+  rating: number,
+  breakdownJson: string | null,
+): Promise<PostRow> {
+  const existing = await getPostBySlug(env, slug);
+  if (!existing) throw new HttpError('Post not found', 404);
+  await env.DB.prepare(
+    'UPDATE posts SET slop_rating = ?, slop_breakdown = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = ?',
+  )
+    .bind(rating, breakdownJson, slug)
+    .run();
+  const updated = await getPostBySlug(env, slug);
+  if (!updated) throw new HttpError('Post not found', 404);
+  return updated;
+}
+
+export async function rateUnratedPostsBatch(
+  env: Env,
+  options: { limit?: number; force?: boolean; mode?: 'ai' | 'heuristic' } = {},
+): Promise<{
+  rated: number;
+  remaining: number;
+  items: { slug: string; rating: number; source: string }[];
+}> {
+  const limit = Math.max(1, Math.min(50, options.limit ?? 15));
+  const where = options.force ? '' : 'WHERE slop_rating IS NULL ';
+  const rows = await env.DB.prepare(
+    `SELECT slug, title, content FROM posts ${where}ORDER BY id DESC LIMIT ?`,
+  )
+    .bind(limit)
+    .all<Pick<PostRow, 'slug' | 'title' | 'content'>>();
+
+  const items: { slug: string; rating: number; source: string }[] = [];
+  const chunkSize = 4;
+  for (let i = 0; i < rows.results.length; i += chunkSize) {
+    const chunk = rows.results.slice(i, i + chunkSize);
+    const ratedChunk = await Promise.all(
+      chunk.map(async (row) => {
+        const breakdown =
+          options.mode === 'heuristic'
+            ? scoreWithStopSlopHeuristic(row.title, row.content)
+            : await ratePostWithAI(env, row.title, row.content);
+        await env.DB.prepare(
+          'UPDATE posts SET slop_rating = ?, slop_breakdown = ? WHERE slug = ?',
+        )
+          .bind(breakdown.rating, JSON.stringify(breakdown), row.slug)
+          .run();
+        return { slug: row.slug, rating: breakdown.rating, source: breakdown.source };
+      }),
+    );
+    items.push(...ratedChunk);
+  }
+
+  const remainingRow = await env.DB.prepare(
+    'SELECT COUNT(*) AS remaining FROM posts WHERE slop_rating IS NULL',
+  ).first<{ remaining: number }>();
+
+  return {
+    rated: items.length,
+    remaining: remainingRow?.remaining ?? 0,
+    items,
+  };
+}
+
 export function serializePost(post: PostRow, base: string) {
   const cover = coverSource(post);
   let coverUrl: string | null = null;
@@ -610,5 +704,7 @@ export function serializePost(post: PostRow, base: string) {
     published_at: post.published_at,
     created_at: post.created_at,
     updated_at: post.updated_at,
+    slop_rating: post.slop_rating ?? null,
+    slop_breakdown: parseBreakdownJson(post.slop_breakdown),
   };
 }

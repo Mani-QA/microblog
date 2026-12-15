@@ -7,15 +7,19 @@ interface Session {
   expires: number;
 }
 
-// Sessions live with the isolate. A restart or a different isolate asks for
-// the password again. The cookie is httpOnly and is not readable by page scripts.
 const sessions = new Map<string, Session>();
+const accessJwksCache = new Map<string, { keys: JsonWebKey[]; expiresAt: number }>();
 
 function pruneSessions(): void {
   const now = Date.now();
   for (const [token, session] of sessions) {
     if (session.expires < now) sessions.delete(token);
   }
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function timingSafeEqualString(provided: string, expected: string): Promise<boolean> {
@@ -42,21 +46,125 @@ export async function hasValidBearer(c: AuthContext): Promise<boolean> {
   return timingSafeEqualString(token, expected);
 }
 
-export function hasValidSession(c: AuthContext): boolean {
-  const token = getCookie(c, 'admin_session');
-  if (!token) return false;
-  const session = sessions.get(token);
-  if (!session || session.expires < Date.now()) {
-    sessions.delete(token);
+function decodeBase64Url(input: string): Uint8Array {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  const raw = atob(normalized + pad);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function fetchAccessJwks(teamDomain: string): Promise<JsonWebKey[]> {
+  const clean = teamDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const host = clean.includes('.') ? clean : `${clean}.cloudflareaccess.com`;
+  const url = `https://${host}/cdn-cgi/access/certs`;
+  const cached = accessJwksCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) return cached.keys;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { keys?: JsonWebKey[] };
+  const keys = Array.isArray(data.keys) ? data.keys : [];
+  accessJwksCache.set(url, { keys, expiresAt: Date.now() + 10 * 60 * 1000 });
+  return keys;
+}
+
+export async function hasValidCloudflareAccess(c: AuthContext): Promise<boolean> {
+  const team = c.env.CF_ACCESS_TEAM_DOMAIN?.trim();
+  const aud = c.env.CF_ACCESS_AUD?.trim();
+  if (!team || !aud) return false;
+
+  const jwt = c.req.header('Cf-Access-Jwt-Assertion');
+  if (!jwt) return false;
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return false;
+
+  try {
+    const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0]))) as {
+      kid?: string;
+      alg?: string;
+    };
+    const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[1]))) as {
+      aud?: string | string[];
+      exp?: number;
+    };
+    if (header.alg !== 'RS256') return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp < nowSec) return false;
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audList.includes(aud)) return false;
+
+    const keys = await fetchAccessJwks(team);
+    const matching = header.kid
+      ? keys.filter((k) => (k as JsonWebKey & { kid?: string }).kid === header.kid)
+      : keys;
+    const signedInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const signature = decodeBase64Url(parts[2]);
+
+    for (const jwk of matching) {
+      try {
+        const key = await crypto.subtle.importKey(
+          'jwk',
+          jwk,
+          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+          false,
+          ['verify'],
+        );
+        const ok = await crypto.subtle.verify(
+          'RSASSA-PKCS1-v1_5',
+          key,
+          signature,
+          signedInput,
+        );
+        if (ok) return true;
+      } catch {
+        // Try next key.
+      }
+    }
+    return false;
+  } catch {
     return false;
   }
-  return true;
+}
+
+export async function hasValidSession(c: AuthContext): Promise<boolean> {
+  const token = getCookie(c, 'admin_session');
+  if (!token) return false;
+
+  const now = Date.now();
+  const cached = sessions.get(token);
+  if (cached) {
+    if (cached.expires >= now) return true;
+    sessions.delete(token);
+  }
+
+  try {
+    const tokenHash = await sha256Hex(token);
+    const row = await c.env.DB.prepare(
+      'SELECT expires_at FROM admin_sessions WHERE token_hash = ?',
+    )
+      .bind(tokenHash)
+      .first<{ expires_at: number }>();
+    if (!row) return false;
+    if (Number(row.expires_at) < now) {
+      await c.env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?')
+        .bind(tokenHash)
+        .run()
+        .catch(() => {});
+      return false;
+    }
+    sessions.set(token, { expires: Number(row.expires_at) });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function isPrivileged(c: AuthContext): Promise<boolean> {
   const header = c.req.header('Authorization');
   if (header) return hasValidBearer(c);
-  return hasValidSession(c);
+  if (await hasValidSession(c)) return true;
+  return hasValidCloudflareAccess(c);
 }
 
 /** Public when anonymous. 401 when an Authorization header is present but wrong. */
@@ -66,13 +174,14 @@ export async function readAccess(c: AuthContext): Promise<'privileged' | 'public
     if (!(await hasValidBearer(c))) return c.json({ error: 'Unauthorized' }, 401);
     return 'privileged';
   }
-  if (hasValidSession(c)) return 'privileged';
+  if (await hasValidSession(c)) return 'privileged';
+  if (await hasValidCloudflareAccess(c)) return 'privileged';
   return 'public';
 }
 
 /**
  * Machine clients authenticate with Authorization: Bearer <BLOG_API_TOKEN>.
- * The admin UI authenticates with the session cookie when that header is absent.
+ * The admin UI authenticates with the session cookie (or Cloudflare Access) when that header is absent.
  * A present but invalid Authorization header is rejected and does not fall through.
  */
 export async function requireWriter(c: AuthContext): Promise<Response | null> {
@@ -82,7 +191,8 @@ export async function requireWriter(c: AuthContext): Promise<Response | null> {
     if (!ok) return c.json({ error: 'Unauthorized' }, 401);
     return null;
   }
-  if (hasValidSession(c)) return null;
+  if (await hasValidSession(c)) return null;
+  if (await hasValidCloudflareAccess(c)) return null;
   return c.json({ error: 'Unauthorized' }, 401);
 }
 
@@ -97,14 +207,19 @@ export async function login(c: AuthContext): Promise<Response> {
   const password = typeof body.password === 'string' ? body.password : '';
   if (!password) return c.json({ error: 'Password is required' }, 400);
 
-  const expected = c.env.ADMIN_PASSWORD;
-  if (!expected) {
+  const expectedAdmin = c.env.ADMIN_PASSWORD;
+  const expectedToken = c.env.BLOG_API_TOKEN;
+  if (!expectedAdmin && !expectedToken) {
     console.error(JSON.stringify({ message: 'ADMIN_PASSWORD is not configured' }));
     return c.json({ error: 'Server configuration error' }, 500);
   }
 
-  const valid = await timingSafeEqualString(password, expected);
-  if (!valid) {
+  const [validAdmin, validToken] = await Promise.all([
+    expectedAdmin ? timingSafeEqualString(password, expectedAdmin) : Promise.resolve(false),
+    expectedToken ? timingSafeEqualString(password, expectedToken) : Promise.resolve(false),
+  ]);
+
+  if (!validAdmin && !validToken) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     return c.json({ error: 'Invalid password' }, 401);
   }
@@ -113,7 +228,23 @@ export async function login(c: AuthContext): Promise<Response> {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   const sessionToken = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  sessions.set(sessionToken, { expires: Date.now() + 24 * 60 * 60 * 1000 });
+  const expires = Date.now() + 24 * 60 * 60 * 1000;
+  sessions.set(sessionToken, { expires });
+
+  try {
+    const tokenHash = await sha256Hex(sessionToken);
+    await c.env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at < ?')
+      .bind(Date.now())
+      .run()
+      .catch(() => {});
+    await c.env.DB.prepare(
+      'INSERT OR REPLACE INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)',
+    )
+      .bind(tokenHash, expires)
+      .run();
+  } catch {
+    // In-memory fallback still allows the isolate to authenticate if migration hasn't run yet.
+  }
 
   const isSecure = new URL(c.req.url).protocol === 'https:';
   setCookie(c, 'admin_session', sessionToken, {
@@ -127,17 +258,27 @@ export async function login(c: AuthContext): Promise<Response> {
   return c.json({ success: true, message: 'Login successful' });
 }
 
-export function logout(c: AuthContext): Response {
+export async function logout(c: AuthContext): Promise<Response> {
   const token = getCookie(c, 'admin_session');
-  if (token) sessions.delete(token);
+  if (token) {
+    sessions.delete(token);
+    try {
+      const tokenHash = await sha256Hex(token);
+      await c.env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?')
+        .bind(tokenHash)
+        .run();
+    } catch {
+      // Ignore if table doesn't exist yet.
+    }
+  }
   deleteCookie(c, 'admin_session', { path: '/' });
   return c.json({ success: true, message: 'Logged out' });
 }
 
-export function verify(c: AuthContext): Response {
-  if (!hasValidSession(c)) {
-    deleteCookie(c, 'admin_session', { path: '/' });
-    return c.json({ authenticated: false }, 401);
+export async function verify(c: AuthContext): Promise<Response> {
+  if ((await hasValidSession(c)) || (await hasValidCloudflareAccess(c))) {
+    return c.json({ authenticated: true });
   }
-  return c.json({ authenticated: true });
+  deleteCookie(c, 'admin_session', { path: '/' });
+  return c.json({ authenticated: false }, 401);
 }

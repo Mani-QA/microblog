@@ -836,6 +836,11 @@ a {
   font-weight: 500;
 }
 
+.slop-rating-badge {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .lead-title {
   margin: 0.5rem 0 0;
   font-family: var(--font-serif);

@@ -546,11 +546,16 @@ describe('root post URLs', () => {
     expect(admin.status).toBe(200);
     expect(admin.headers.get('content-type')).toContain('text/html');
     expect(await admin.text()).toContain('id="root"');
+
+    const newAdmin = await api('/admin');
+    expect(newAdmin.status).toBe(200);
+    expect(newAdmin.headers.get('content-type')).toContain('text/html');
+    expect(await newAdmin.text()).toContain('id="root"');
   });
 
   it('rejects reserved slugs on create and update, and suffixes derived ones', async () => {
     const auth = { Authorization: 'Bearer ' + TOKEN };
-    for (const slug of ['tags', 'trending', 'api', 'adminauthor', 'blog']) {
+    for (const slug of ['tags', 'trending', 'api', 'admin', 'adminauthor', 'blog', 'mcp']) {
       const created = await api('/api/posts', {
         method: 'POST',
         headers: auth,
@@ -583,4 +588,186 @@ describe('root post URLs', () => {
     const imported = await api('/api/posts/import', { method: 'POST', headers: auth, body: form });
     expect(imported.status).toBe(400);
   });
+});
+
+describe('admin site config, themes, mcp, and stop-slop ratings', () => {
+  it('configures SiteConfig in D1 and reflects changes in rendered HTML', async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}` };
+
+    const unauth = await api('/api/admin/site-config');
+    expect(unauth.status).toBe(401);
+
+    const getRes = await api('/api/admin/site-config', { headers: auth });
+    expect(getRes.status).toBe(200);
+    const initial = await getRes.json() as { config: { site_name: string; active_theme_slug: string } };
+    expect(initial.config.site_name).toBe('ManiG Blog');
+    expect(initial.config.active_theme_slug).toBe('editorial-terminal');
+
+    const putRes = await api('/api/admin/site-config', {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({
+        site_name: 'ManiG Terminal',
+        tagline: 'Custom D1 Tagline.',
+      }),
+    });
+    expect(putRes.status).toBe(200);
+
+    const homeHtml = await (await api('/')).text();
+    expect(homeHtml).toContain('<title>ManiG Terminal</title>');
+    expect(homeHtml).toContain('Custom D1 Tagline.');
+
+    // Restore original SiteConfig for subsequent checks
+    await api('/api/admin/site-config', {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({
+        site_name: 'ManiG Blog',
+        tagline: 'Of the Agents, By the Agents, For the Agents.',
+      }),
+    });
+  });
+
+  it('creates, updates, assigns, and deletes themes via REST and MCP, and rates posts with stop-slop', async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}` };
+
+    // Unauthenticated MCP call is rejected
+    const mcpUnauth = await api('/mcp', {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(mcpUnauth.status).toBe(401);
+
+    // MCP initialize & tools/list
+    const mcpInit = await api('/mcp', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    expect(mcpInit.status).toBe(200);
+    const initJson = await mcpInit.json() as { result: { serverInfo: { name: string } } };
+    expect(initJson.result.serverInfo.name).toBe('microblog-mcp');
+
+    const mcpTools = await api('/mcp', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    const toolsJson = await mcpTools.json() as { result: { tools: { name: string }[] } };
+    const toolNames = toolsJson.result.tools.map((t) => t.name);
+    expect(toolNames).toContain('create_theme');
+    expect(toolNames).toContain('update_theme');
+    expect(toolNames).toContain('assign_theme');
+
+    // Create theme via MCP
+    const mcpCreate = await api('/mcp', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'create_theme',
+          arguments: {
+            slug: 'amber-noir',
+            name: 'Amber Noir',
+            description: 'MCP created theme',
+            dark: { accent: '#FF9900' },
+          },
+        },
+      }),
+    });
+    expect(mcpCreate.status).toBe(200);
+    const createRpc = await mcpCreate.json() as { result: { isError?: boolean; structuredContent: { theme: { slug: string } } } };
+    expect(createRpc.result.isError).toBeFalsy();
+    expect(createRpc.result.structuredContent.theme.slug).toBe('amber-noir');
+
+    // Update theme via MCP
+    const mcpUpdate = await api('/mcp', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'update_theme',
+          arguments: {
+            slug: 'amber-noir',
+            dark: { accent: '#FF6600' },
+          },
+        },
+      }),
+    });
+    expect(mcpUpdate.status).toBe(200);
+
+    // Assign theme via MCP and verify live HTML reflects CSS variable
+    const mcpAssign = await api('/mcp', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'assign_theme',
+          arguments: { slug: 'amber-noir' },
+        },
+      }),
+    });
+    expect(mcpAssign.status).toBe(200);
+    const themedHome = await (await api('/')).text();
+    expect(themedHome).toContain('--accent:#FF6600');
+
+    // Default theme cannot be deleted
+    const delDefault = await api('/api/admin/themes/editorial-terminal', {
+      method: 'DELETE',
+      headers: auth,
+    });
+    expect(delDefault.status).toBe(400);
+
+    // Re-assign default theme and delete custom theme
+    await api('/api/admin/themes/editorial-terminal/assign', { method: 'POST', headers: auth });
+    const delCustom = await api('/api/admin/themes/amber-noir', { method: 'DELETE', headers: auth });
+    expect(delCustom.status).toBe(200);
+
+    // Rate a post via stop-slop endpoint (AI/heuristic mode)
+    const aiRate = await api('/api/posts/hello-seo/rate', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ mode: 'ai' }),
+    });
+    expect(aiRate.status).toBe(200);
+    const aiPost = await aiRate.json() as { slop_rating: number; slop_breakdown: { total_50: number } };
+    expect(aiPost.slop_rating).toBeGreaterThanOrEqual(1);
+    expect(aiPost.slop_rating).toBeLessThanOrEqual(10);
+    expect(aiPost.slop_breakdown.total_50).toBeGreaterThanOrEqual(5);
+
+    // Manual rating override in admin and verify rendered next to read time
+    const manualRate = await api('/api/posts/hello-seo/rate', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ mode: 'manual', slop_rating: 8.7 }),
+    });
+    expect(manualRate.status).toBe(200);
+    const ratedPostHtml = await (await api('/hello-seo')).text();
+    expect(ratedPostHtml).toContain('1 MIN READ');
+    expect(ratedPostHtml).toContain('8.7/10');
+    expect(ratedPostHtml).toContain('STOP-SLOP SCORE');
+
+    const homeWithRating = await (await api('/')).text();
+    expect(homeWithRating).toContain('8.7/10');
+
+    // Batch rate remaining unrated posts
+    const batch = await api('/api/admin/posts/rate-all', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ limit: 25, mode: 'heuristic' }),
+    });
+    expect(batch.status).toBe(200);
+    const batchJson = await batch.json() as { rated: number; remaining: number };
+    expect(batchJson.rated).toBeGreaterThan(0);
+    expect(batchJson.remaining).toBe(0);
+  }, 30_000);
 });

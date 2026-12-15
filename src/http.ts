@@ -75,6 +75,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'favicon',
   'feed',
   'index',
+  'mcp',
   'media',
   'og-default',
   'post',

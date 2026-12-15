@@ -1,4 +1,5 @@
 import { DEFAULT_AUTHOR, DEFAULT_DESCRIPTION, SITE_NAME, escapeXml, postPath, siteUrl, toIso } from './http';
+import { DEFAULT_SITE_CONFIG, type SiteConfig } from './config';
 import { publicExcerpt, type PostRow } from './posts';
 
 function lastModified(post: PostRow): string | null {
@@ -37,8 +38,11 @@ Sitemap: ${base}/sitemap.xml
 `;
 }
 
-export function rssXml(env: Env, posts: PostRow[]): string {
+export function rssXml(env: Env, posts: PostRow[], config: SiteConfig = DEFAULT_SITE_CONFIG): string {
   const base = siteUrl(env);
+  const siteName = config.site_name || SITE_NAME;
+  const descriptionText = config.description || DEFAULT_DESCRIPTION;
+  const authorName = config.default_author || DEFAULT_AUTHOR;
   const items = posts.map((post) => {
     const link = `${base}${postPath(post.slug)}`;
     const when = toIso(post.published_at) || toIso(post.created_at);
@@ -55,11 +59,11 @@ ${pubDate ? `<pubDate>${escapeXml(pubDate)}</pubDate>` : ''}
   return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
 <channel>
-<title>${escapeXml(SITE_NAME)}</title>
+<title>${escapeXml(siteName)}</title>
 <link>${escapeXml(`${base}/`)}</link>
-<description>${escapeXml(DEFAULT_DESCRIPTION)}</description>
+<description>${escapeXml(descriptionText)}</description>
 <language>en</language>
-<managingEditor>${escapeXml(DEFAULT_AUTHOR)}</managingEditor>
+<managingEditor>${escapeXml(authorName)}</managingEditor>
 ${items}
 </channel>
 </rss>`;

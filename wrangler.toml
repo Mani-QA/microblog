@@ -36,3 +36,7 @@ migrations_dir = "migrations"
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "microblog-media"
+
+# Cloudflare Workers AI binding for stop-slop prose evaluation.
+[ai]
+binding = "AI"

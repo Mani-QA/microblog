@@ -1,4 +1,4 @@
-export const THEME_BOOT_SCRIPT = `(function(){try{var s=localStorage.getItem('theme');var r=document.documentElement;if(s==='light'){r.classList.remove('dark');}else{r.classList.add('dark');}}catch(e){document.documentElement.classList.add('dark');}})();`;
+export const THEME_BOOT_SCRIPT = `(function(){try{var s=localStorage.getItem('theme');var r=document.documentElement;var d=r.getAttribute('data-default-theme')==='light'?'light':'dark';var m=(s==='light'||s==='dark')?s:d;if(m==='light'){r.classList.remove('dark');}else{r.classList.add('dark');}}catch(e){document.documentElement.classList.add('dark');}})();`;
 
 export const PAGE_SCRIPT = `(function(){
   var root = document.documentElement;

@@ -3,8 +3,10 @@ import { cors } from 'hono/cors';
 import { streamText } from 'hono/streaming';
 import Papa from 'papaparse';
 import { login, logout, readAccess, requireWriter, verify } from './auth';
+import { getSiteConfig, updateSiteConfig } from './config';
 import { robotsTxt, rssXml, sitemapXml } from './feeds';
 import { HttpError, isReservedSlug, jsonError, postPath, siteUrl } from './http';
+import { handleMcpGet, handleMcpPost } from './mcp';
 import { serveMedia, storeFile, storeImage, decodeBase64Image } from './media';
 import {
   countPublicPosts,
@@ -20,7 +22,9 @@ import {
   listPosts,
   listPublicForFeed,
   listSearchIndex,
+  rateUnratedPostsBatch,
   serializePost,
+  setPostRating,
   updatePost,
 } from './posts';
 import {
@@ -30,8 +34,18 @@ import {
   renderPost,
   renderTagIndex,
   renderTagPage,
+  type RenderSiteContext,
 } from './render';
+import { parseManualRating, ratePostWithAI, scoreWithStopSlopHeuristic } from './slop';
 import { normalizeTagSlug, normalizeTagsString } from './tags';
+import {
+  assignThemeToBlog,
+  createTheme,
+  deleteTheme,
+  getActiveTheme,
+  listThemes,
+  updateTheme,
+} from './themes';
 
 interface CsvPost {
   slug?: string;
@@ -115,9 +129,156 @@ async function readBody(c: AppContext): Promise<{ fields: Record<string, unknown
   throw new HttpError('Content-Type must be application/json or multipart/form-data', 415);
 }
 
+async function loadSiteContext(env: Env): Promise<Required<RenderSiteContext>> {
+  const config = await getSiteConfig(env);
+  const theme = await getActiveTheme(env, config.active_theme_slug);
+  return { config, theme };
+}
+
+app.use('/mcp', cors());
+app.get('/mcp', (c) => handleMcpGet(c));
+app.post('/mcp', (c) => handleMcpPost(c));
+
 app.post('/api/admin/login', (c) => login(c));
 app.post('/api/admin/logout', (c) => logout(c));
 app.get('/api/admin/verify', (c) => verify(c));
+
+app.get('/api/admin/site-config', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  return c.json({ config: await getSiteConfig(c.env) });
+});
+
+async function updateSiteConfigHandler(c: AppContext): Promise<Response> {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const { fields } = await readBody(c);
+    const config = await updateSiteConfig(c.env, fields);
+    return c.json({ config });
+  } catch (error) {
+    return jsonError(error);
+  }
+}
+
+app.put('/api/admin/site-config', (c) => updateSiteConfigHandler(c));
+app.patch('/api/admin/site-config', (c) => updateSiteConfigHandler(c));
+
+app.get('/api/admin/themes', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  const [themes, config] = await Promise.all([listThemes(c.env), getSiteConfig(c.env)]);
+  return c.json({ active_theme_slug: config.active_theme_slug, themes });
+});
+
+app.post('/api/admin/themes', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const { fields } = await readBody(c);
+    const theme = await createTheme(c.env, fields);
+    return c.json({ theme }, 201);
+  } catch (error) {
+    return jsonError(error);
+  }
+});
+
+async function updateThemeHandler(c: AppContext): Promise<Response> {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const slug = c.req.param('slug');
+    if (!slug) return c.json({ error: 'Not found' }, 404);
+    const { fields } = await readBody(c);
+    const theme = await updateTheme(c.env, slug, fields);
+    return c.json({ theme });
+  } catch (error) {
+    return jsonError(error);
+  }
+}
+
+app.put('/api/admin/themes/:slug', (c) => updateThemeHandler(c));
+app.patch('/api/admin/themes/:slug', (c) => updateThemeHandler(c));
+
+app.delete('/api/admin/themes/:slug', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const slug = c.req.param('slug');
+    if (!slug) return c.json({ error: 'Not found' }, 404);
+    await deleteTheme(c.env, slug);
+    return c.json({ success: true });
+  } catch (error) {
+    return jsonError(error);
+  }
+});
+
+app.post('/api/admin/themes/:slug/assign', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const slug = c.req.param('slug');
+    if (!slug) return c.json({ error: 'Not found' }, 404);
+    const theme = await assignThemeToBlog(c.env, slug);
+    const config = await getSiteConfig(c.env);
+    return c.json({ active_theme_slug: config.active_theme_slug, theme, config });
+  } catch (error) {
+    return jsonError(error);
+  }
+});
+
+app.post('/api/posts/:slug/rate', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    const slug = c.req.param('slug');
+    if (!slug) return c.json({ error: 'Not found' }, 404);
+    const post = await getPostBySlug(c.env, slug);
+    if (!post) return c.json({ error: 'Post not found' }, 404);
+    const { fields } = await readBody(c);
+    const hasManual =
+      fields.mode === 'manual' ||
+      (fields.slop_rating !== undefined && fields.slop_rating !== null && fields.slop_rating !== '') ||
+      (fields.rating !== undefined && fields.rating !== null && fields.rating !== '');
+    if (hasManual) {
+      const ratingVal = fields.slop_rating ?? fields.rating;
+      const parsed = parseManualRating(ratingVal, fields.slop_breakdown ?? fields.notes);
+      const updated = await setPostRating(c.env, slug, parsed.rating, parsed.breakdown);
+      return c.json(serializePost(updated, siteUrl(c.env)));
+    }
+    if (fields.mode === 'heuristic') {
+      const breakdown = scoreWithStopSlopHeuristic(post.title, post.content);
+      const updated = await setPostRating(c.env, slug, breakdown.rating, JSON.stringify(breakdown));
+      return c.json(serializePost(updated, siteUrl(c.env)));
+    }
+    const breakdown = await ratePostWithAI(c.env, post.title, post.content);
+    const updated = await setPostRating(c.env, slug, breakdown.rating, JSON.stringify(breakdown));
+    return c.json(serializePost(updated, siteUrl(c.env)));
+  } catch (error) {
+    return jsonError(error);
+  }
+});
+
+app.post('/api/admin/posts/rate-all', async (c) => {
+  const denied = await requireWriter(c);
+  if (denied) return denied;
+  try {
+    let limit = 15;
+    let force = false;
+    let mode: 'ai' | 'heuristic' = 'ai';
+    const type = c.req.header('content-type') || '';
+    if (type.includes('application/json')) {
+      const { fields } = await readBody(c);
+      if (fields.limit !== undefined) limit = Number(fields.limit) || 15;
+      if (fields.force !== undefined) force = Boolean(fields.force);
+      if (fields.mode === 'heuristic') mode = 'heuristic';
+    }
+    const result = await rateUnratedPostsBatch(c.env, { limit, force, mode });
+    return c.json(result);
+  } catch (error) {
+    return jsonError(error);
+  }
+});
 
 app.post('/api/posts/import', async (c) => {
   const denied = await requireWriter(c);
@@ -357,6 +518,7 @@ app.post('/api/media', async (c) => {
     const base = siteUrl(c.env);
     return c.json({
       key: stored.key,
+      path: stored.path,
       url: `${base}${stored.path}`,
       content_type: stored.contentType,
     }, 201);
@@ -381,8 +543,11 @@ app.get('/robots.txt', (c) => c.body(robotsTxt(c.env), 200, {
 }));
 
 app.get('/rss.xml', async (c) => {
-  const posts = await listPublicForFeed(c.env, 50);
-  return c.body(rssXml(c.env, posts), 200, {
+  const [posts, config] = await Promise.all([
+    listPublicForFeed(c.env, 50),
+    getSiteConfig(c.env),
+  ]);
+  return c.body(rssXml(c.env, posts, config), 200, {
     'Content-Type': 'application/rss+xml; charset=utf-8',
     'Cache-Control': 'public, max-age=300',
   });
@@ -418,43 +583,48 @@ app.get('/search-index.json', async (c) => {
 
 app.get('/', async (c) => {
   const page = positiveInt(c.req.query('page'), 1, 100000);
-  const limit = 20;
+  const site = await loadSiteContext(c.env);
+  const limit = site.config.posts_per_page;
   const [{ posts, total }, topTags, categories] = await Promise.all([
     listPosts(c.env, { page, limit, includeDrafts: false }),
     getTagCounts(c.env, false),
     getCategoryCounts(c.env, 8),
   ]);
-  return renderHome(c.env, posts, page, Math.max(1, Math.ceil(total / limit)), topTags, total, categories);
+  return renderHome(c.env, posts, page, Math.max(1, Math.ceil(total / limit)), topTags, total, categories, site);
 });
 
 app.get('/category/:name', async (c) => {
   const name = c.req.param('name');
   const page = positiveInt(c.req.query('page'), 1, 100000);
-  const limit = 20;
+  const site = await loadSiteContext(c.env);
+  const limit = site.config.posts_per_page;
   const { posts, total } = await listPosts(c.env, { page, limit, category: name, includeDrafts: false });
-  return renderFilter(c.env, 'Category', name, posts, page, Math.max(1, Math.ceil(total / limit)), total);
+  return renderFilter(c.env, 'Category', name, posts, page, Math.max(1, Math.ceil(total / limit)), total, site);
 });
 
 app.get('/tags', async (c) => {
-  const [tags, totalPosts] = await Promise.all([
+  const [tags, totalPosts, site] = await Promise.all([
     getTagCounts(c.env, false),
     countPublicPosts(c.env),
+    loadSiteContext(c.env),
   ]);
-  return renderTagIndex(c.env, tags, totalPosts);
+  return renderTagIndex(c.env, tags, totalPosts, site);
 });
 
 // Posts the author marks as popular carry the `trending` tag; they are listed at /trending.
 app.get('/trending', async (c) => {
   const page = positiveInt(c.req.query('page'), 1, 100000);
-  const limit = 20;
+  const site = await loadSiteContext(c.env);
+  const limit = site.config.posts_per_page;
   const { posts, total } = await listPosts(c.env, { page, limit, tag: 'trending', includeDrafts: false });
-  return renderFilter(c.env, 'Trending', 'trending', posts, page, Math.max(1, Math.ceil(total / limit)), total);
+  return renderFilter(c.env, 'Trending', 'trending', posts, page, Math.max(1, Math.ceil(total / limit)), total, site);
 });
 
 app.get('/tags/:name', async (c) => {
   const rawName = c.req.param('name');
   const canonical = normalizeTagSlug(rawName);
-  if (!canonical) return renderNotFound(c.env);
+  const site = await loadSiteContext(c.env);
+  if (!canonical) return renderNotFound(c.env, site);
   if (canonical === 'trending') {
     return c.redirect(new URL('/trending', c.req.url).toString(), 301);
   }
@@ -464,12 +634,12 @@ app.get('/tags/:name', async (c) => {
     return c.redirect(target.toString(), 301);
   }
   const page = positiveInt(c.req.query('page'), 1, 100000);
-  const limit = 20;
+  const limit = site.config.posts_per_page;
   const [{ posts, total }, relatedTags] = await Promise.all([
     listPosts(c.env, { page, limit, tag: canonical, includeDrafts: false }),
     getRelatedTagsForTag(c.env, canonical),
   ]);
-  return renderTagPage(c.env, canonical, posts, page, Math.max(1, Math.ceil(total / limit)), total, relatedTags);
+  return renderTagPage(c.env, canonical, posts, page, Math.max(1, Math.ceil(total / limit)), total, relatedTags, site);
 });
 
 async function adminShell(c: { req: { url: string }; env: Env }): Promise<Response> {
@@ -478,6 +648,8 @@ async function adminShell(c: { req: { url: string }; env: Env }): Promise<Respon
   return c.env.ASSETS.fetch(new Request(url.toString(), { method: 'GET' }));
 }
 
+app.get('/admin', (c) => adminShell(c));
+app.get('/admin/*', (c) => adminShell(c));
 app.get('/adminauthor', (c) => adminShell(c));
 app.get('/adminauthor/*', (c) => adminShell(c));
 
@@ -487,13 +659,16 @@ app.get('/adminauthor/*', (c) => adminShell(c));
 // so paths with dots such as /index.html fall through to the asset handler.
 // Unknown and draft slugs get the real 404 page, never the admin SPA shell.
 app.get('/:slug{[a-z0-9]+(?:-[a-z0-9]+)*}', async (c) => {
-  const post = await getPostBySlug(c.env, c.req.param('slug'));
-  if (!post || isDraft(post)) return renderNotFound(c.env);
+  const [post, site] = await Promise.all([
+    getPostBySlug(c.env, c.req.param('slug')),
+    loadSiteContext(c.env),
+  ]);
+  if (!post || isDraft(post)) return renderNotFound(c.env, site);
   const [adjacent, related] = await Promise.all([
     getAdjacentPosts(c.env, post),
     getRelatedPosts(c.env, post, 3),
   ]);
-  return renderPost(c.env, post, adjacent, related);
+  return renderPost(c.env, post, adjacent, related, site);
 });
 
 app.all('*', async (c) => {
@@ -505,8 +680,8 @@ app.all('*', async (c) => {
   const contentType = asset.headers.get('content-type') || '';
   const path = c.req.path;
   const wantsAsset = path.includes('.') || path.startsWith('/assets/');
-  if (wantsAsset && contentType.includes('text/html')) return renderNotFound(c.env);
-  if (!wantsAsset) return renderNotFound(c.env);
+  if (wantsAsset && contentType.includes('text/html')) return renderNotFound(c.env, await loadSiteContext(c.env));
+  if (!wantsAsset) return renderNotFound(c.env, await loadSiteContext(c.env));
   return asset;
 });
 

@@ -1,10 +1,6 @@
 import { PAGE_SCRIPT, THEME_BOOT_SCRIPT } from './client-script';
+import { DEFAULT_SITE_CONFIG, type SiteConfig } from './config';
 import {
-  DEFAULT_AUTHOR,
-  DEFAULT_DESCRIPTION,
-  SITE_NAME,
-  SITE_SUBTITLE,
-  TAGLINE_SINGLE,
   absoluteUrl,
   escapeHtml,
   formatShortDate,
@@ -16,10 +12,17 @@ import {
 } from './http';
 import { renderArticleMarkdown, type TocHeading } from './markdown';
 import { coverSource, isDraft, publicExcerpt, type CategoryCount, type PostRow, type TagCount } from './posts';
+import { formatSlopRating } from './slop';
 import { EDITORIAL_CSS } from './styles';
 import { normalizeTagList, tagDescription, tagDisplayLabel } from './tags';
+import { DEFAULT_GOOGLE_FONTS_URL, DEFAULT_THEME_RECORD, buildThemeCss, type ThemeRecord } from './themes';
 
 type ActiveNav = 'writing' | 'tags' | 'trending' | null;
+
+export interface RenderSiteContext {
+  config?: SiteConfig;
+  theme?: ThemeRecord;
+}
 
 interface DocumentOptions {
   env: Env;
@@ -37,10 +40,9 @@ interface DocumentOptions {
   nonce: string;
   activeNav: ActiveNav;
   showProgress?: boolean;
+  config?: SiteConfig;
+  theme?: ThemeRecord;
 }
-
-const GOOGLE_FONTS_HREF =
-  'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400..600&display=swap';
 
 const SEARCH_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>`;
 const SUN_SVG = `<svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>`;
@@ -73,11 +75,11 @@ function renderNavLinks(activeNav: ActiveNav): string {
     .join('');
 }
 
-function renderHeader(activeNav: ActiveNav): string {
+function renderHeader(activeNav: ActiveNav, config: SiteConfig): string {
   const links = renderNavLinks(activeNav);
   return `<header class="site-header">
 <div class="header-inner">
-<a class="brand-wordmark" href="/">${SITE_NAME}</a>
+<a class="brand-wordmark" href="/">${escapeHtml(config.site_name)}</a>
 <div class="header-right">
 <nav class="nav-desktop" aria-label="Primary">
 ${links}
@@ -90,7 +92,7 @@ ${SEARCH_SVG}
 <button type="button" class="icon-btn search-trigger-mobile" data-open-search aria-label="Search articles">
 ${SEARCH_SVG}
 </button>
-<button type="button" class="icon-btn" id="theme-toggle" aria-pressed="true" aria-label="Switch to light mode">
+<button type="button" class="icon-btn" id="theme-toggle" aria-pressed="${config.default_color_mode === 'dark' ? 'true' : 'false'}" aria-label="Toggle color theme">
 ${SUN_SVG}${MOON_SVG}
 </button>
 </div>
@@ -116,21 +118,29 @@ ${SEARCH_SVG}
 </div>`;
 }
 
-function renderFooter(): string {
+function renderFooter(config: SiteConfig): string {
+  let websiteLabel = 'manig.dev';
+  try {
+    websiteLabel = new URL(config.website_url).hostname.replace(/^www\./, '');
+  } catch {
+    websiteLabel = 'manig.dev';
+  }
   return `<footer class="site-footer">
 <div class="footer-inner">
-<span>&copy; 2026 ${escapeHtml(DEFAULT_AUTHOR)}</span>
+<span>&copy; 2026 ${escapeHtml(config.default_author)}</span>
 <div class="footer-links">
 <a href="/rss.xml">RSS</a>
 <a href="/sitemap.xml">Sitemap</a>
-<a rel="me noopener noreferrer" href="https://mastodon.social/@ManiG_Dev">Mastodon</a>
-<a rel="noopener noreferrer" href="https://manig.dev">manig.dev</a>
+<a rel="me noopener noreferrer" href="${escapeHtml(config.mastodon_url)}">Mastodon</a>
+<a rel="noopener noreferrer" href="${escapeHtml(config.website_url)}">${escapeHtml(websiteLabel)}</a>
 </div>
 </div>
 </footer>`;
 }
 
 export function documentPage(options: DocumentOptions): string {
+  const config = options.config ?? DEFAULT_SITE_CONFIG;
+  const theme = options.theme ?? DEFAULT_THEME_RECORD;
   const base = siteUrl(options.env);
   const json = options.jsonLd
     ? `<script type="application/ld+json">${JSON.stringify(options.jsonLd).replace(/</g, '\\u003c')}</script>`
@@ -141,28 +151,31 @@ export function documentPage(options: DocumentOptions): string {
   const progressBar = options.showProgress
     ? '<div id="reading-progress" class="reading-progress" aria-hidden="true"></div>'
     : '';
+  const fontsUrl = theme.tokens.fonts.google_fonts_url || DEFAULT_GOOGLE_FONTS_URL;
+  const themeCss = buildThemeCss(theme);
+  const htmlClass = config.default_color_mode === 'light' ? '' : 'dark';
 
   return `<!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en" class="${htmlClass}" data-default-theme="${config.default_color_mode}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="${options.nonce}">${THEME_BOOT_SCRIPT}</script>
 <title>${escapeHtml(options.title)}</title>
 ${meta('description', options.description)}
-${meta('author', DEFAULT_AUTHOR)}
-<meta name="fediverse:creator" content="@ManiG_Dev@mastodon.social">
-<link rel="me" href="https://mastodon.social/@ManiG_Dev">
+${meta('author', config.default_author)}
+<meta name="fediverse:creator" content="${escapeHtml(config.mastodon_handle)}">
+<link rel="me" href="${escapeHtml(config.mastodon_url)}">
 ${meta('robots', options.robots)}
 ${canonical}
-<link rel="alternate" type="application/rss+xml" title="${escapeHtml(SITE_NAME)}" href="${base}/rss.xml">
+<link rel="alternate" type="application/rss+xml" title="${escapeHtml(config.site_name)}" href="${base}/rss.xml">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="${GOOGLE_FONTS_HREF}" rel="stylesheet">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F1EB">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111214">
-${property('og:site_name', SITE_NAME)}
+<link href="${escapeHtml(fontsUrl)}" rel="stylesheet">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="${escapeHtml(theme.tokens.light.bg_page)}">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="${escapeHtml(theme.tokens.dark.bg_page)}">
+${property('og:site_name', config.site_name)}
 ${property('og:title', options.title)}
 ${property('og:description', options.description)}
 ${property('og:type', options.type)}
@@ -177,16 +190,16 @@ ${meta('twitter:description', options.description)}
 ${meta('twitter:image', options.image)}
 ${meta('twitter:image:alt', options.imageAlt)}
 ${json}
-<style>${EDITORIAL_CSS}</style>
+<style>${EDITORIAL_CSS}\n${themeCss}</style>
 </head>
 <body>
 ${progressBar}
 <a class="skip-link" href="#main">Skip to content</a>
-${renderHeader(options.activeNav)}
+${renderHeader(options.activeNav, config)}
 <div class="page-main">
 ${options.body}
 </div>
-${renderFooter()}
+${renderFooter(config)}
 ${renderSearchModal()}
 <script nonce="${options.nonce}">${PAGE_SCRIPT}</script>
 </body>
@@ -236,11 +249,17 @@ function pageImageSrc(base: string, stored: string | null): string | null {
   return absoluteUrl(base, stored);
 }
 
-function postImage(env: Env, post: PostRow): { url: string; alt: string } {
+function postImage(env: Env, post: PostRow, config: SiteConfig): { url: string; alt: string } {
   const base = siteUrl(env);
   const cover = absoluteUrl(base, coverSource(post));
   if (cover) return { url: cover, alt: post.cover_alt?.trim() || post.title };
-  return { url: defaultImage(env), alt: SITE_NAME };
+  return { url: defaultImage(env), alt: config.site_name };
+}
+
+function renderRatingInline(rating: number | null | undefined): string {
+  const label = formatSlopRating(rating);
+  if (!label) return '';
+  return ` &bull; <span class="slop-rating-badge" title="Stop-Slop writing rating (1-10)">${escapeHtml(label)}</span>`;
 }
 
 function renderTagPills(
@@ -283,7 +302,7 @@ function renderFeaturedLead(env: Env, post: PostRow): string {
   return `<article class="lead-card${cover ? '' : ' no-media'}">
 ${media}
 <div class="lead-content">
-<p class="meta-kicker"><span class="kicker-highlight">LATEST</span> &bull; <time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ</p>
+<p class="meta-kicker"><span class="kicker-highlight">LATEST</span> &bull; <time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ${renderRatingInline(post.slop_rating)}</p>
 <h2 class="lead-title"><a href="${postHref}">${escapeHtml(post.title)}</a></h2>
 <p class="lead-excerpt">${escapeHtml(oneLine(publicExcerpt(post)))}</p>
 ${renderTagPills(post.tags, { max: 3 })}
@@ -305,7 +324,7 @@ function renderPostRow(env: Env, post: PostRow, activeTagSlug?: string): string 
 
   return `<li class="post-row">
 <div class="post-row-body">
-<p class="meta-kicker"><time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ</p>
+<p class="meta-kicker"><time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ${renderRatingInline(post.slop_rating)}</p>
 <h2 class="post-row-title"><a href="${postHref}">${escapeHtml(post.title)}</a></h2>
 <p class="post-row-excerpt">${escapeHtml(oneLine(publicExcerpt(post)))}</p>
 ${renderTagPills(post.tags, { max: 3, activeSlug: activeTagSlug })}
@@ -337,7 +356,7 @@ function renderBriefItem(post: PostRow, index: number): string {
   return `<article class="brief-item">
 <div class="brief-num" aria-hidden="true">${num}</div>
 <div class="brief-body">
-<p class="meta-kicker"><time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ</p>
+<p class="meta-kicker"><time datetime="${escapeHtml(iso)}">${escapeHtml(dateLabel)}</time> &bull; ${minutes} MIN READ${renderRatingInline(post.slop_rating)}</p>
 <h3 class="brief-title"><a href="${postHref}">${escapeHtml(post.title)}</a></h3>
 ${renderTagPills(post.tags, { max: 3 })}
 </div>
@@ -347,6 +366,7 @@ ${renderTagPills(post.tags, { max: 3 })}
 function renderHomeSidebar(
   topTags: TagCount[],
   categories: CategoryCount[],
+  config: SiteConfig,
 ): string {
   const sidebarTags = topTags.filter((t) => t.slug !== 'trending').slice(0, 8);
   const maxTagCount = sidebarTags[0]?.count || 1;
@@ -394,11 +414,11 @@ ${categories
 
   const colophonPanel = `<section class="sidebar-panel" aria-labelledby="sidebar-dispatch-heading">
 <p id="sidebar-dispatch-heading" class="section-kicker">DISPATCH &amp; FEED</p>
-<p class="sidebar-copy">Engineering notes by ${escapeHtml(DEFAULT_AUTHOR)} on AI agents, verification harnesses, and production edge systems.</p>
+<p class="sidebar-copy">Engineering notes by ${escapeHtml(config.default_author)} on AI agents, verification harnesses, and production edge systems.</p>
 <div class="sidebar-actions">
 <button type="button" class="btn-surface sidebar-btn" data-open-search>${SEARCH_SVG}<span>Search archive (Cmd+K)</span></button>
 <a class="btn-surface sidebar-btn" href="/rss.xml">${RSS_SVG}<span>Subscribe via RSS</span></a>
-<a class="btn-surface sidebar-btn" href="https://mastodon.social/@ManiG_Dev" rel="me noopener noreferrer" target="_blank">Follow on Mastodon &rarr;</a>
+<a class="btn-surface sidebar-btn" href="${escapeHtml(config.mastodon_url)}" rel="me noopener noreferrer" target="_blank">Follow on Mastodon &rarr;</a>
 </div>
 </section>`;
 
@@ -417,10 +437,13 @@ export function renderHome(
   topTags: TagCount[] = [],
   totalPosts = posts.length,
   categories: CategoryCount[] = [],
+  site: RenderSiteContext = {},
 ): Response {
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
   const base = siteUrl(env);
   const canonical = page > 1 ? `${base}/?page=${page}` : `${base}/`;
-  const description = DEFAULT_DESCRIPTION;
+  const description = config.description;
 
   const stripTags = topTags
     .filter((t) => t.slug !== 'trending')
@@ -474,16 +497,16 @@ ${renderPager('/', page, totalPages)}`
 <div class="home-stream">
 ${feedContent || '<p class="empty-state">All recent dispatches are highlighted above.</p>'}
 </div>
-${renderHomeSidebar(topTags, categories)}
+${renderHomeSidebar(topTags, categories, config)}
 </div>`;
   }
 
   const body = `<main id="main" class="container-list">
 <section class="masthead masthead-bar">
 <div>
-<h1 class="sr-only">${SITE_NAME}</h1>
-<p class="masthead-tagline">${escapeHtml(TAGLINE_SINGLE)}</p>
-<p class="masthead-subtitle">${escapeHtml(SITE_SUBTITLE)}</p>
+<h1 class="sr-only">${escapeHtml(config.site_name)}</h1>
+<p class="masthead-tagline">${escapeHtml(config.tagline)}</p>
+<p class="masthead-subtitle">${escapeHtml(config.subtitle)}</p>
 </div>
 ${statsReadout}
 </section>
@@ -493,27 +516,36 @@ ${archiveSectionHtml}
 </main>`;
 
   return shell(env, {
-    title: page > 1 ? `${SITE_NAME} · page ${page}` : SITE_NAME,
+    title: page > 1 ? `${config.site_name} · page ${page}` : config.site_name,
     description,
     canonical,
     robots: 'index,follow',
     type: 'website',
     image: defaultImage(env),
-    imageAlt: SITE_NAME,
+    imageAlt: config.site_name,
     activeNav: 'writing',
+    config,
+    theme,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'Blog',
-      name: SITE_NAME,
+      name: config.site_name,
       description,
       url: `${base}/`,
-      author: { '@type': 'Person', name: DEFAULT_AUTHOR },
+      author: { '@type': 'Person', name: config.default_author },
     },
     body,
   });
 }
 
-export function renderTagIndex(env: Env, tags: TagCount[], totalPosts: number): Response {
+export function renderTagIndex(
+  env: Env,
+  tags: TagCount[],
+  totalPosts: number,
+  site: RenderSiteContext = {},
+): Response {
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
   const base = siteUrl(env);
   const core = tags.slice(0, 6);
 
@@ -571,14 +603,16 @@ ${allTagsHtml}
 </main>`;
 
   return shell(env, {
-    title: `Topics & Tags · ${SITE_NAME}`,
-    description: `${totalPosts} articles across ${tags.length} normalized topics on ${SITE_NAME}.`,
+    title: `Topics & Tags · ${config.site_name}`,
+    description: `${totalPosts} articles across ${tags.length} normalized topics on ${config.site_name}.`,
     canonical: `${base}/tags`,
     robots: 'index,follow',
     type: 'website',
     image: defaultImage(env),
-    imageAlt: SITE_NAME,
+    imageAlt: config.site_name,
     activeNav: 'tags',
+    config,
+    theme,
     body,
   });
 }
@@ -591,12 +625,15 @@ export function renderTagPage(
   totalPages: number,
   totalCount: number,
   relatedTags: { slug: string; label: string; count: number }[],
+  site: RenderSiteContext = {},
 ): Response {
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
   const base = siteUrl(env);
   const path = `/tags/${encodeURIComponent(slug)}`;
   const canonical = page > 1 ? `${base}${path}?page=${page}` : `${base}${path}`;
   const displayName = tagDisplayLabel(slug);
-  const description = `Articles tagged ${displayName} (${slug}) on ${SITE_NAME}.`;
+  const description = `Articles tagged ${displayName} (${slug}) on ${config.site_name}.`;
 
   const relatedStrip = relatedTags.length
     ? `<div class="related-tags-row related-tags-mobile" aria-label="Related tags">
@@ -672,14 +709,16 @@ ${tagSidebar}
 </main>`;
 
   return shell(env, {
-    title: `${displayName} · ${SITE_NAME}`,
+    title: `${displayName} · ${config.site_name}`,
     description,
     canonical,
     robots: 'index,follow',
     type: 'website',
     image: defaultImage(env),
-    imageAlt: SITE_NAME,
+    imageAlt: config.site_name,
     activeNav: 'tags',
+    config,
+    theme,
     body,
   });
 }
@@ -692,15 +731,21 @@ export function renderFilter(
   page: number,
   totalPages: number,
   totalCount?: number,
+  site: RenderSiteContext = {},
 ): Response {
   if (kind === 'Tag') {
-    return renderTagPage(env, name, posts, page, totalPages, totalCount ?? posts.length, []);
+    return renderTagPage(env, name, posts, page, totalPages, totalCount ?? posts.length, [], site);
   }
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
   const base = siteUrl(env);
   const path = kind === 'Trending' ? '/trending' : `/category/${encodeURIComponent(name)}`;
   const canonical = page > 1 ? `${base}${path}?page=${page}` : `${base}${path}`;
   const heading = kind === 'Trending' ? 'Trending' : name;
-  const description = kind === 'Trending' ? 'Popular articles on ManiG Blog.' : `Articles in ${name} on ${SITE_NAME}.`;
+  const description =
+    kind === 'Trending'
+      ? `Popular articles on ${config.site_name}.`
+      : `Articles in ${name} on ${config.site_name}.`;
   const count = totalCount ?? posts.length;
 
   const list = posts.length
@@ -724,14 +769,16 @@ ${renderPager(path, page, totalPages)}
 </main>`;
 
   return shell(env, {
-    title: `${heading} · ${SITE_NAME}`,
+    title: `${heading} · ${config.site_name}`,
     description,
     canonical,
     robots: 'index,follow',
     type: 'website',
     image: defaultImage(env),
-    imageAlt: SITE_NAME,
+    imageAlt: config.site_name,
     activeNav: kind === 'Trending' ? 'trending' : 'writing',
+    config,
+    theme,
     body,
   });
 }
@@ -753,18 +800,22 @@ export function renderPost(
     next: null,
   },
   related: PostRow[] = [],
+  site: RenderSiteContext = {},
 ): Response {
-  if (isDraft(post)) return renderNotFound(env);
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
+  if (isDraft(post)) return renderNotFound(env, site);
   const base = siteUrl(env);
   const canonical = `${base}${postPath(post.slug)}`;
-  const description = oneLine(publicExcerpt(post)) || DEFAULT_DESCRIPTION;
-  const image = postImage(env, post);
+  const description = oneLine(publicExcerpt(post)) || config.description;
+  const image = postImage(env, post, config);
   const when = post.published_at || post.created_at;
   const published = toIso(when);
   const modified = toIso(post.updated_at) || published;
   const dateLabel = formatShortDate(when);
-  const author = post.author?.trim() || DEFAULT_AUTHOR;
+  const author = post.author?.trim() || config.default_author;
   const minutes = readingMinutes(post.content);
+  const slopLabel = formatSlopRating(post.slop_rating);
 
   const canonicalTags = normalizeTagList(post.tags);
   const primaryTag = canonicalTags[0];
@@ -819,6 +870,14 @@ ${renderTocList(headings, 'toc-link')}
 <dt>READ TIME</dt>
 <dd>${minutes} MIN READ</dd>
 </div>
+${
+  slopLabel
+    ? `<div class="rail-meta-item">
+<dt>STOP-SLOP SCORE</dt>
+<dd><span class="slop-rating-badge">${escapeHtml(slopLabel)}</span></dd>
+</div>`
+    : ''
+}
 </dl>
 <div class="rail-progress-box">
 <div class="rail-progress-head">
@@ -829,7 +888,7 @@ ${renderTocList(headings, 'toc-link')}
 </div>
 <div class="toc-actions">
 <button type="button" class="toc-action-btn" data-copy-link="${escapeHtml(canonical)}">${LINK_SVG}<span data-copy-label>Copy link</span></button>
-<a class="toc-action-btn" href="https://mastodon.social/@ManiG_Dev" rel="me noopener noreferrer" target="_blank">Reply on Mastodon</a>
+<a class="toc-action-btn" href="${escapeHtml(config.mastodon_url)}" rel="me noopener noreferrer" target="_blank">Reply on Mastodon</a>
 <a class="toc-action-btn" href="/rss.xml">${RSS_SVG}<span>RSS</span></a>
 </div>
 </aside>`;
@@ -859,7 +918,7 @@ ${related
     const itemWhen = item.published_at || item.created_at;
     return `<a class="related-card" href="${postPath(item.slug)}">
 <h3 class="related-card-title">${escapeHtml(item.title)}</h3>
-<p class="meta-kicker">${escapeHtml(formatShortDate(itemWhen))} &bull; ${readingMinutes(item.content)} MIN READ</p>
+<p class="meta-kicker">${escapeHtml(formatShortDate(itemWhen))} &bull; ${readingMinutes(item.content)} MIN READ${renderRatingInline(item.slop_rating)}</p>
 </a>`;
   })
   .join('')}
@@ -883,6 +942,7 @@ ${breadcrumbTrail}
 <span>${escapeHtml(author.toUpperCase())}</span>
 <span>&bull;</span>
 <span>${minutes} MIN READ</span>
+${slopLabel ? `<span>&bull;</span><span class="slop-rating-badge" title="Stop-Slop writing rating (1-10)">${escapeHtml(slopLabel)}</span>` : ''}
 </p>
 ${renderTagPills(post.tags)}
 ${mobileToc}
@@ -895,7 +955,7 @@ ${figure}
 <span>Join the conversation or share this post directly.</span>
 </div>
 <div class="discussion-actions">
-<a class="btn-surface" href="https://mastodon.social/@ManiG_Dev" rel="me noopener noreferrer" target="_blank">Reply on Mastodon</a>
+<a class="btn-surface" href="${escapeHtml(config.mastodon_url)}" rel="me noopener noreferrer" target="_blank">Reply on Mastodon</a>
 <button type="button" class="btn-surface" data-copy-link="${escapeHtml(canonical)}">${LINK_SVG}<span data-copy-label>Copy link</span></button>
 </div>
 </aside>
@@ -907,7 +967,7 @@ ${tocRail}
 </main>`;
 
   return shell(env, {
-    title: `${post.title} · ${SITE_NAME}`,
+    title: `${post.title} · ${config.site_name}`,
     description,
     canonical,
     robots: 'index,follow',
@@ -918,6 +978,8 @@ ${tocRail}
     modified,
     activeNav: 'writing',
     showProgress: true,
+    config,
+    theme,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'BlogPosting',
@@ -928,27 +990,31 @@ ${tocRail}
       dateModified: modified,
       author: { '@type': 'Person', name: author },
       mainEntityOfPage: { '@type': 'WebPage', '@id': canonical },
-      publisher: { '@type': 'Person', name: DEFAULT_AUTHOR },
+      publisher: { '@type': 'Person', name: config.default_author },
     },
     body,
   });
 }
 
-export function renderNotFound(env: Env): Response {
+export function renderNotFound(env: Env, site: RenderSiteContext = {}): Response {
+  const config = site.config ?? DEFAULT_SITE_CONFIG;
+  const theme = site.theme ?? DEFAULT_THEME_RECORD;
   const body = `<main id="main" class="container-list">
 <h1 class="page-h1">Not found</h1>
 <p class="page-subtitle">That page is not on this blog.</p>
 <p class="breadcrumb" style="margin-top: 1.5rem;"><a class="breadcrumb-accent" href="/">&larr; All writing</a></p>
 </main>`;
   return shell(env, {
-    title: `Not found · ${SITE_NAME}`,
+    title: `Not found · ${config.site_name}`,
     description: 'That page is not on this blog.',
     canonical: null,
     robots: 'noindex',
     type: 'website',
     image: defaultImage(env),
-    imageAlt: SITE_NAME,
+    imageAlt: config.site_name,
     activeNav: null,
+    config,
+    theme,
     body,
   });
 }
